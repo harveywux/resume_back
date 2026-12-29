@@ -1,340 +1,90 @@
-name: Deploy Backend to EC2
+name: Deploy backend to Google Cloud
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
+  workflow_dispatch:
 
-concurrency:
-  group: deploy-backend-prod
-  cancel-in-progress: true
+permissions:
+  contents: read
 
 jobs:
-  test:
+  ci:
+    uses: ./.github/workflows/test.yml
+
+  deploy:
+    needs: ci
+    if: github.repository == 'harveywux/resume_back' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment:
+      name: production
+      url: https://34.72.20.9
+    concurrency:
+      group: production-backend
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLOUDSDK_CORE_PROJECT: project-0a5658ad-fa0c-45a5-8df
+      CLOUDSDK_COMPUTE_ZONE: us-central1-a
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-        
-    - name: Install dependencies
-      run: |
-        go mod download
-        go get -u github.com/stretchr/testify/assert
-        
-    - name: Run tests
-      run: |
-        echo "🧪 Running all tests..."
-        go test -v ./...
-        
-    - name: Run tests with coverage
-      run: |
-        echo "📊 Running tests with coverage..."
-        go test -coverprofile coverage.out ./...
-        go tool cover -func=coverage.out
-        
-    - name: Check coverage threshold
-      run: |
-        echo "📈 Checking coverage threshold..."
-        coverage=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
-        echo "Total coverage: $coverage%"
-        if (( $(echo "$coverage < 10" | bc -l) )); then
-          echo "⚠️ Warning: Coverage is below 10%"
-        fi
-        
-    - name: Run linting
-      uses: golangci/golangci-lint-action@v4
-      with:
-        version: latest
-        args: --out-format=colored-line-number
-        skip-cache: true
+      - name: Check out workflow metadata for Google authentication
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows
 
-  deploy-backend:
-    runs-on: ubuntu-latest
-    environment: prod
-    needs: test  # Only deploy if tests pass
-    
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      
-    - name: Configure AWS credentials
-      uses: aws-actions/configure-aws-credentials@v4
-      with:
-        aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-        aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-        aws-region: us-east-2
-        
-    - name: Set up environment variables
-      run: |
-        echo "Setting up GCP environment variables..."
-        echo "GCP_PROJECT_ID=${{ secrets.GCP_PROJECT_ID }}" >> $GITHUB_ENV
-        echo "GCP_PRIVATE_KEY_ID=${{ secrets.GCP_PRIVATE_KEY_ID }}" >> $GITHUB_ENV
-        echo "GCP_PRIVATE_KEY='${{ secrets.GCP_PRIVATE_KEY }}'" >> $GITHUB_ENV
-        echo "GCP_CLIENT_EMAIL=${{ secrets.GCP_CLIENT_EMAIL }}" >> $GITHUB_ENV
-        echo "GCP_CLIENT_ID=${{ secrets.GCP_CLIENT_ID }}" >> $GITHUB_ENV
-        echo "GCP_CLIENT_X509_CERT_URL=${{ secrets.GCP_CLIENT_X509_CERT_URL }}" >> $GITHUB_ENV
-        echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> $GITHUB_ENV
-        
-    - name: Deploy Backend to EC2
-      uses: appleboy/ssh-action@v0.1.5
-      with:
-        host: ${{ secrets.BACKEND_EC2_HOST }}
-        username: ec2-user
-        key: ${{ secrets.BACKEND_EC2_SSH_KEY }}
-        command_timeout: 30m
-        script: |
-          set -Eeuo pipefail
-          trap 'echo "❌ Error on line $LINENO"; exit 1' ERR
+      - name: Retrieve the tested archive from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: backend-release
+          path: ${{ runner.temp }}/release
 
-          # Free up disk space first, before any other commands
-          echo "Cleaning up disk space before updates..."
-          df -h
-          sudo yum clean all
-          sudo rm -rf /var/cache/yum/*
-          sudo rm -rf /home/ec2-user/go
-          df -h
-          
-          # Update system and install essential packages
-          sudo yum update -y
-          sudo yum install -y git wget --allowerasing || sudo yum install -y git wget --skip-broken
-          
-          # Install Go if not present
-          if ! command -v go &> /dev/null; then
-            echo "Installing Go..."
-            wget https://golang.org/dl/go1.24.0.linux-amd64.tar.gz -O /tmp/go.tar.gz
-            sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go.tar.gz
-            rm /tmp/go.tar.gz
-          fi
-          export PATH=$PATH:/usr/local/go/bin
-          go version
+      - name: Authenticate with GitHub OIDC
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          project_id: project-0a5658ad-fa0c-45a5-8df
+          workload_identity_provider: projects/601668764006/locations/global/workloadIdentityPools/hihired-actions/providers/github
+          service_account: hh-backend-deploy@project-0a5658ad-fa0c-45a5-8df.iam.gserviceaccount.com
 
-          # Install Docker if not installed, and ensure it's running
-          if ! command -v docker &> /dev/null; then
-            echo "Installing Docker..."
-            sudo yum install -y docker
-          fi
-          
-          echo "Ensuring Docker daemon is running..."
-          sudo systemctl start docker
-          sudo systemctl enable docker
-          sudo usermod -aG docker ec2-user || true
-          
-          # Wait for Docker to be ready
-          echo "Waiting for Docker daemon..."
-          sleep 10
-          sudo docker info
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-          # Keep Docker build cache for reliable/faster deployments. Only remove
-          # dangling images; forcing a full cache wipe makes every deploy depend
-          # on Ubuntu apt mirrors and has caused production deploy failures.
-          docker image prune -f || true
-
-          # Install Docker Compose if not installed
-          if ! command -v docker-compose &> /dev/null; then
-            sudo curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-            sudo chmod +x /usr/local/bin/docker-compose
-          fi
-          
-          # Remove existing directory completely and recreate
-          rm -rf ~/ai-resume-backend
-          mkdir -p ~/ai-resume-backend
-          cd ~/ai-resume-backend
-          
-          # Clone the main branch of the repository using HTTPS (public repo)
-          git clone -b main https://github.com/flychicken123/resume_back.git .
-          
-          # Check if clone was successful
-          if [ ! -f "docker-compose.backend.yml" ]; then
-            echo "Failed to clone repository or docker-compose file missing"
-            exit 1
-          fi
-          
-          # Download Go modules
-          echo "Downloading Go modules..."
-          go mod download
-
-          # Build the Go binary on the host machine
-          echo "Building Go binary on the EC2 instance..."
-          go build -o main main.go
-
-          # Create .env file for docker-compose with all required secrets
-          SMTP_SSL=""
-          if [ "${{ secrets.SMTP_PORT }}" = "465" ]; then
-            SMTP_SSL="true"
+      - name: Deploy current main through IAP with a temporary SSH key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo "::notice::A newer main commit exists; skipping this superseded release."
+            exit 0
           fi
 
-          cat > .env << EOF
-          DB_HOST=${{ secrets.DB_HOST }}
-          DB_PORT=${{ secrets.DB_PORT }}
-          DB_USER=${{ secrets.DB_USER }}
-          DB_PASSWORD=${{ secrets.DB_PASSWORD }}
-          DB_NAME=${{ secrets.DB_NAME }}
-          DB_SSLMODE=${{ secrets.DB_SSLMODE }}
-          JWT_SECRET=${{ secrets.JWT_SECRET }}
-          GCP_PROJECT_ID=${{ secrets.GCP_PROJECT_ID }}
-          GCP_PRIVATE_KEY_ID=${{ secrets.GCP_PRIVATE_KEY_ID }}
-          GCP_PRIVATE_KEY='${{ secrets.GCP_PRIVATE_KEY }}'
-          GCP_CLIENT_EMAIL=${{ secrets.GCP_CLIENT_EMAIL }}
-          GCP_CLIENT_ID=${{ secrets.GCP_CLIENT_ID }}
-          GCP_CLIENT_X509_CERT_URL=${{ secrets.GCP_CLIENT_X509_CERT_URL }}
-          GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
-          AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          AWS_REGION=${{ secrets.AWS_REGION }}
-          AWS_S3_BUCKET=${{ secrets.AWS_S3_BUCKET }}
-          STRIPE_SECRET_KEY=${{ secrets.STRIPE_SECRET_KEY }}
-          STRIPE_WEBHOOK_SECRET=${{ secrets.STRIPE_WEBHOOK_SECRET }}
-          SUPPORT_EMAIL=${{ secrets.SUPPORT_EMAIL }}
-          EMAIL_FROM=${{ secrets.SMTP_USERNAME }}
-          SUPPORT_EMAIL_TO=${{ secrets.SUPPORT_EMAIL }}
-          SMTP_HOST=${{ secrets.SMTP_HOST }}
-          SMTP_PORT=${{ secrets.SMTP_PORT }}
-          SMTP_USERNAME=${{ secrets.SMTP_USERNAME }}
-          SMTP_PASSWORD=${{ secrets.SMTP_PASSWORD }}
-          SMTP_SSL=${SMTP_SSL}
-          JOB_MATCH_NOTIFIER_TRIGGER_TOKEN=${{ secrets.JOB_MATCH_NOTIFIER_TRIGGER_TOKEN }}
-          GEMINI_RETRY_ENABLED=${{ vars.GEMINI_RETRY_ENABLED || 'false' }}
-          CLASSIFY_PER_JOB_DELAY_MS=${{ vars.CLASSIFY_PER_JOB_DELAY_MS || '500' }}
-          CLASSIFY_BATCH_SIZE=${{ vars.CLASSIFY_BATCH_SIZE || '5' }}
-          DISABLE_AI_BACKGROUND_JOBS=${{ vars.DISABLE_AI_BACKGROUND_JOBS || 'false' }}
-          DISABLE_JOB_AUTO_CLASSIFICATION=${{ vars.DISABLE_JOB_AUTO_CLASSIFICATION || 'false' }}
-          DISABLE_JOB_SYNC_SCHEDULER=${{ vars.DISABLE_JOB_SYNC_SCHEDULER || 'false' }}
-          JOB_SYNC_SCHEDULER_INTERVAL_MINUTES=${{ vars.JOB_SYNC_SCHEDULER_INTERVAL_MINUTES || '' }}
-          MIN_JOB_SYNC_INTERVAL_MINUTES=${{ vars.MIN_JOB_SYNC_INTERVAL_MINUTES || '1440' }}
-          GEMINI_CONCURRENCY=${{ vars.GEMINI_CONCURRENCY || '10' }}
-          SYNC_WORKER_CONCURRENCY=${{ vars.SYNC_WORKER_CONCURRENCY || '8' }}
-          EOF
+          bundle="$RUNNER_TEMP/release/backend.tar.gz"
+          test -s "$bundle"
+          key="$RUNNER_TEMP/hh-key"
+          trap 'rm -f "$key" "$key.pub"' EXIT
+          ssh-keygen -q -t ed25519 -N '' -f "$key"
+          gcloud compute os-login ssh-keys add --key-file="$key.pub" --ttl=10m --quiet >/dev/null
+          user=$(gcloud compute os-login describe-profile --format='value(posixAccounts[0].username)')
+          test "$user" = "sa_106175936905278559233"
+          echo 'hihired-vm ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJb3ZhOJZ03yFCxR02k8XUMM+VR+UMlBjFG1UMXZ7e/U' > "$RUNNER_TEMP/hh-known-hosts"
 
-          # Remove indentation in the here-doc so docker-compose can parse it.
-          sed -i 's/^[[:space:]]\\+//' .env
-
-          # SIMPLE DEPLOYMENT STRATEGY
-          echo "🚀 Starting deployment..."
-           
-          # Ensure network exists
-          docker network inspect ai-resume-network >/dev/null 2>&1 || docker network create ai-resume-network
-           
-          # Deploy via the automated Action pipeline. For existing production
-          # containers, use an Action-managed binary deploy so app-code releases
-          # are not blocked by upstream Ubuntu apt/Docker rebuild instability.
-          # A full Docker image build is still used for first-time recovery when
-          # no backend container exists.
-          if docker ps -a --format '{{.Names}}' | grep -qx 'ai-resume-backend-backend-1'; then
-            echo "🚀 Deploying backend binary through GitHub Actions..."
-            docker-compose -p ai-resume-backend -f docker-compose.backend.yml up --no-start --no-deps --force-recreate --no-build backend
-            docker cp main ai-resume-backend-backend-1:/root/main
-            docker start ai-resume-backend-backend-1
-          else
-            # Build new image - only needed when no existing container is present.
-            # Disable Buildx to avoid "file already closed" bug.
-            export DOCKER_BUILDKIT=0
-            echo "🔨 No existing backend container; building new backend image..."
-            if ! docker-compose -p ai-resume-backend -f docker-compose.backend.yml build backend; then
-              echo "❌ Failed to build Docker image"
-              exit 1
-            fi
-
-            # Deploy with compose - FAIL on error
-            echo "🚀 Deploying backend..."
-            if ! docker-compose -p ai-resume-backend -f docker-compose.backend.yml up -d --remove-orphans; then
-              echo "❌ Failed to deploy with docker-compose"
-              exit 1
-            fi
-          fi
-          
-          # Wait for service to be ready
-          echo "⏳ Waiting for service to be ready..."
-          sleep 30
-          
-          # Check health - FAIL if not healthy
-          echo "🏥 Checking service health..."
-          if curl -f http://localhost:8081/api/health > /dev/null 2>&1; then
-            echo "✅ Deployment successful - service is healthy!"
-          else
-            echo "❌ Service failed to start properly"
-            docker-compose -p ai-resume-backend -f docker-compose.backend.yml logs --tail=50
-            exit 1
-          fi
-          
-          # Clean up
-          docker system prune -f 
-          
-          # Final health check and smoke tests
-          echo "🧪 Running comprehensive post-deployment tests..."
-          sleep 15
-          
-          # Test health endpoint
-          echo "Testing health endpoint..."
-          if curl --http1.1 -f https://hihired.org/api/health; then
-            echo "✅ Health check passed"
-          else
-            echo "❌ Health check failed"
-            exit 1
-          fi
-          
-          # Test CORS headers - FAIL on critical endpoints
-          echo "Testing CORS headers..."
-          CORS_FAILED=false
-          for EP in \
-            "/api/auth/register" \
-            "/api/auth/login" \
-            "/api/experience/optimize" \
-            "/api/resume/generate" \
-            "/api/ai/summary"; do
-            echo "Testing OPTIONS $EP"
-            if curl --http1.1 -sS -i -X OPTIONS \
-              -H "Origin: https://www.hihired.org" \
-              -H "Access-Control-Request-Method: POST" \
-              https://hihired.org$EP | grep -i "Access-Control-Allow-Origin"; then
-              echo "✅ CORS working for $EP"
+          # Allow OS Login time to propagate; do not retry a failed health check.
+          for retry in 1 2 3 4; do
+            if ssh -T -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/hh-known-hosts" -o ConnectTimeout=20 \
+              -o 'ProxyCommand=gcloud compute start-iap-tunnel %h %p --listen-on-stdin --verbosity=error' \
+              "$user@hihired-vm" 'sudo -n /usr/local/sbin/hihired-release backend' < "$bundle"; then
+              break
             else
-              echo "❌ CORS not working for $EP"
-              CORS_FAILED=true
+              status=$?
+              if [[ $status != 255 || $retry == 4 ]]; then exit "$status"; fi
+              sleep 5
             fi
           done
-          
-          if [ "$CORS_FAILED" = true ]; then
-            echo "❌ CORS configuration failed - deployment aborted"
-            exit 1
-          fi
-
-          echo "📊 docker-compose status:"
-          docker-compose -p ai-resume-backend -f docker-compose.backend.yml ps
-          
-          # Test API validation (should return proper error responses)
-          echo "Testing API validation..."
-          
-          # Test invalid JSON should return 400
-          echo "Testing invalid JSON handling..."
-          response=$(curl --http1.1 -s -o /dev/null -w "%{http_code}" -X POST \
-            -H "Content-Type: application/json" \
-            -d '{"invalid": json}' \
-            https://hihired.org/api/experience/optimize)
-          if [ "$response" = "400" ]; then
-            echo "✅ Invalid JSON properly rejected"
-          else
-            echo "⚠️ Invalid JSON handling may not be working (got $response)"
-          fi
-          
-          # Test missing content-type should return 400
-          echo "Testing content-type validation..."
-          response=$(curl --http1.1 -s -o /dev/null -w "%{http_code}" -X POST \
-            -d '{"test": "data"}' \
-            https://hihired.org/api/experience/optimize)
-          if [ "$response" = "400" ]; then
-            echo "✅ Content-Type validation working"
-          else
-            echo "⚠️ Content-Type validation may not be working (got $response)"
-          fi
-          
-          # Update nginx config if changed
-          echo "🔄 Updating nginx config..."
-          sudo cp ~/ai-resume-backend/nginx.backend.conf /etc/nginx/sites-available/backend 2>/dev/null || \
-          sudo cp ~/ai-resume-backend/nginx.backend.conf /etc/nginx/conf.d/backend.conf 2>/dev/null || true
-          sudo nginx -t && sudo systemctl reload nginx || echo "⚠️ nginx reload skipped"
-
-          echo "✅ Deployment verification completed!"
+          curl -fsS --max-time 20 --retry 2 https://34.72.20.9/api/health | jq -e '.status == "healthy"'

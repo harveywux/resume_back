@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -81,12 +80,13 @@ func GenerateResume(c *gin.Context) {
 		"htmlContent": req.HtmlContent,
 	}
 
-	// Create static directory if it doesn't exist
-	saveDir := "./static"
-	if err := os.MkdirAll(saveDir, os.ModePerm); err != nil {
+	// Keep local generation intermediates scoped to this request.
+	saveDir, cleanupOutput, err := resumeOutputDirectory()
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create directory"})
 		return
 	}
+	defer cleanupOutput()
 
 	// Generate unique filename (nanosecond precision) to avoid caching/stale files
 	filename := fmt.Sprintf("resume_%d.html", time.Now().UnixNano())
@@ -104,6 +104,24 @@ func GenerateResume(c *gin.Context) {
 	response := gin.H{
 		"message":  "Resume generated successfully.",
 		"filePath": "/static/" + filename,
+	}
+	if usesPrivateDiskStorage() {
+		storage, err := services.NewS3Service()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Local storage unavailable"})
+			return
+		}
+		key, err := storage.UploadFile(filepath, "resumes/"+filename)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Unable to store resume"})
+			return
+		}
+		downloadURL, err := storage.GeneratePresignedURL(key)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Unable to create download link"})
+			return
+		}
+		response["filePath"] = downloadURL
 	}
 
 	var resumeHash string
@@ -254,12 +272,13 @@ func GeneratePDFResume(c *gin.Context) {
 		fmt.Println("Found .preview.modern-clean .name overrides in HTML content")
 	}
 
-	// Ensure output dir exists
-	saveDir := "./static"
-	if err := os.MkdirAll(saveDir, os.ModePerm); err != nil {
+	// Keep local generation intermediates scoped to this request.
+	saveDir, cleanupOutput, err := resumeOutputDirectory()
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create directory"})
 		return
 	}
+	defer cleanupOutput()
 
 	// Unique filename for PDF to avoid collisions and stale caching
 	filename := fmt.Sprintf("resume_%d.pdf", time.Now().UnixNano())
@@ -294,6 +313,10 @@ func GeneratePDFResume(c *gin.Context) {
 	key := "resumes/" + filename
 	url, uploadErr := s3svc.UploadFile(pdfPath, key)
 	if uploadErr != nil {
+		if s3svc.IsLocal() {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store PDF locally"})
+			return
+		}
 		localURL := fmt.Sprintf("/static/%s", filename)
 		fmt.Printf("S3 upload failed: %v. Serving local file %s\n", uploadErr, localURL)
 		c.JSON(http.StatusOK, gin.H{
@@ -308,19 +331,19 @@ func GeneratePDFResume(c *gin.Context) {
 
 	if presigned, preErr := s3svc.GeneratePresignedURL(key); preErr == nil {
 		c.JSON(http.StatusOK, gin.H{
-			"message":     "PDF resume generated and uploaded to S3.",
+			"message":     "PDF resume generated and stored.",
 			"downloadURL": presigned,
 			"filename":    filename,
-			"storage":     "s3",
+			"storage":     s3svc.BackendName(),
 		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":     "PDF resume generated and uploaded to S3.",
+		"message":     "PDF resume generated and stored.",
 		"downloadURL": url,
 		"filename":    filename,
-		"storage":     "s3",
+		"storage":     s3svc.BackendName(),
 	})
 }
 
@@ -350,12 +373,13 @@ func GeneratePDFResumeFromHTMLFileWithService(resumeService *services.ResumeServ
 			return
 		}
 
-		// Ensure output dirs exist
-		saveDir := "./static"
-		if err := os.MkdirAll(saveDir, os.ModePerm); err != nil {
+		// Keep local generation intermediates scoped to this request.
+		saveDir, cleanupOutput, err := resumeOutputDirectory()
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create directory"})
 			return
 		}
+		defer cleanupOutput()
 
 		// Save uploaded HTML to disk
 		htmlFilename := fmt.Sprintf("resume_%d.html", time.Now().UnixNano())
@@ -391,6 +415,10 @@ func GeneratePDFResumeFromHTMLFileWithService(resumeService *services.ResumeServ
 		key := "resumes/" + pdfFilename
 		url, uploadErr := s3svc.UploadFile(pdfPath, key)
 		if uploadErr != nil {
+			if s3svc.IsLocal() {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store PDF locally"})
+				return
+			}
 			localURL := fmt.Sprintf("/static/%s", pdfFilename)
 			fmt.Printf("S3 upload failed: %v. Serving local file %s\n", uploadErr, localURL)
 			c.JSON(http.StatusOK, gin.H{

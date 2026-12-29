@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,6 +52,10 @@ func (c *ResumeController) GetHistory(ctx *gin.Context) {
 
 // GetLatestPDFURL returns a presigned S3 URL for the user's most recent resume PDF
 func (c *ResumeController) GetLatestPDFURL(ctx *gin.Context) {
+	if c.s3Service != nil && c.s3Service.IsLocal() {
+		ctx.Header("Cache-Control", "private, no-store")
+		ctx.Header("Referrer-Policy", "no-referrer")
+	}
 	userID, exists := ctx.Get("user_id")
 	if !exists {
 		ctx.JSON(http.StatusUnauthorized, gin.H{"error": "User not authenticated"})
@@ -128,6 +133,13 @@ func (c *ResumeController) DeleteHistory(ctx *gin.Context) {
 
 	// Delete from S3 if s3Service is available and path exists
 	if c.s3Service != nil && s3Path != "" {
+		if c.s3Service.IsLocal() {
+			if key, err := c.s3Service.LocalKey(s3Path); err == nil {
+				_ = c.s3Service.DeleteFile(key)
+			}
+			ctx.JSON(http.StatusOK, gin.H{"success": true, "message": "Resume deleted from history and storage"})
+			return
+		}
 		// Extract filename from S3 path
 		// S3 path format: https://bucket.s3.region.amazonaws.com/filename
 		// We need just the filename
@@ -271,6 +283,10 @@ func (c *ResumeController) UploadHistoryPDF(ctx *gin.Context) {
 }
 
 func (c *ResumeController) DownloadResume(ctx *gin.Context) {
+	if c.s3Service != nil && c.s3Service.IsLocal() {
+		ctx.Header("Cache-Control", "private, no-store")
+		ctx.Header("Referrer-Policy", "no-referrer")
+	}
 	filename := ctx.Param("filename")
 	if filename == "" {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": "Filename is required"})
@@ -284,6 +300,30 @@ func (c *ResumeController) DownloadResume(ctx *gin.Context) {
 	}
 
 	// Generate presigned URL for download
+	if c.s3Service.IsLocal() {
+		key, err := c.s3Service.LocalKey("resumes/" + filename)
+		if err != nil {
+			ctx.JSON(http.StatusNotFound, gin.H{"error": "Resume not found"})
+			return
+		}
+		history, err := c.resumeHistoryModel.GetByUserID(userID.(int))
+		if err != nil {
+			ctx.JSON(http.StatusInternalServerError, gin.H{"error": "Unable to check resume ownership"})
+			return
+		}
+		owned := false
+		for _, entry := range history {
+			storedKey, keyErr := c.s3Service.LocalKey(entry.S3Path)
+			if keyErr == nil && storedKey == key {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			ctx.JSON(http.StatusNotFound, gin.H{"error": "Resume not found"})
+			return
+		}
+	}
 	presignedURL, err := c.resumeService.GeneratePresignedURL(filename)
 	if err != nil {
 		ctx.JSON(http.StatusNotFound, gin.H{"error": "Resume not found"})
@@ -291,7 +331,9 @@ func (c *ResumeController) DownloadResume(ctx *gin.Context) {
 	}
 
 	// Record download in history (optional, don't fail the download if this fails)
-	err = c.resumeService.RecordDownload(userID.(int), filename, presignedURL)
+	if !c.s3Service.IsLocal() {
+		err = c.resumeService.RecordDownload(userID.(int), filename, presignedURL)
+	}
 	if err != nil {
 		// Log the error but don't fail the download
 		fmt.Printf("Failed to record download: %v\n", err)
@@ -304,4 +346,33 @@ func (c *ResumeController) DownloadResume(ctx *gin.Context) {
 		"downloadUrl": presignedURL,
 		"filename":    filename,
 	})
+}
+
+// DownloadLocalFile uses the same short-lived capability model as an S3
+// presigned URL, so existing browser downloads need no bearer token in a URL.
+func (c *ResumeController) DownloadLocalFile(ctx *gin.Context) {
+	if c.s3Service == nil || !c.s3Service.IsLocal() {
+		ctx.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	filename := ctx.Param("filename")
+	if err := c.s3Service.VerifyLocalDownload(filename, ctx.Query("expires"), ctx.Query("signature"), time.Now()); err != nil {
+		ctx.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Invalid or expired download link"})
+		return
+	}
+	data, err := c.s3Service.DownloadBytes("resumes/" + filename)
+	if err != nil {
+		ctx.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	ctx.Header("Cache-Control", "private, no-store")
+	ctx.Header("Referrer-Policy", "no-referrer")
+	ctx.Header("X-Content-Type-Options", "nosniff")
+	ctx.Header("Content-Security-Policy", "sandbox; default-src 'none'")
+	ctx.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	contentType := "application/octet-stream"
+	if strings.HasSuffix(filename, ".pdf") {
+		contentType = "application/pdf"
+	}
+	ctx.Data(http.StatusOK, contentType, data)
 }

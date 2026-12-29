@@ -105,7 +105,6 @@ func AuthMiddleware() gin.HandlerFunc {
 		fmt.Printf("AuthMiddleware called for path: %s\n", c.Request.URL.Path)
 
 		tokenString := c.GetHeader("Authorization")
-		fmt.Printf("Authorization header: %s\n", tokenString)
 
 		if tokenString == "" {
 			fmt.Println("No Authorization header found")
@@ -121,8 +120,6 @@ func AuthMiddleware() gin.HandlerFunc {
 		if len(tokenString) > 7 && tokenString[:7] == "Bearer " {
 			tokenString = tokenString[7:]
 		}
-
-		fmt.Printf("Token (first 20 chars): %s...\n", tokenString[:min(20, len(tokenString))])
 
 		claims, err := ValidateJWT(tokenString)
 		if err != nil {

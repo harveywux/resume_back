@@ -52,12 +52,13 @@ func GeneratePDFResumeHandler(db *sql.DB, resumeHistoryModel *models.ResumeHisto
 			return
 		}
 
-		// Ensure output dirs exist
-		saveDir := "./static"
-		if err := os.MkdirAll(saveDir, os.ModePerm); err != nil {
+		// Keep local generation intermediates scoped to this request.
+		saveDir, cleanupOutput, err := resumeOutputDirectory()
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create directory"})
 			return
 		}
+		defer cleanupOutput()
 
 		// Save uploaded HTML to disk
 		htmlFilename := fmt.Sprintf("resume_%d.html", time.Now().UnixNano())
@@ -107,6 +108,10 @@ func GeneratePDFResumeHandler(db *sql.DB, resumeHistoryModel *models.ResumeHisto
 		// Upload to S3
 		s3svc, s3err := services.NewS3Service()
 		if s3err != nil {
+			if usesPrivateDiskStorage() {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Local storage unavailable"})
+				return
+			}
 			fmt.Printf("S3 not configured or invalid: %v\n", s3err)
 			// Continue without S3 - file is still available locally
 			downloadURL := fmt.Sprintf("/static/%s", pdfFilename)
@@ -137,6 +142,10 @@ func GeneratePDFResumeHandler(db *sql.DB, resumeHistoryModel *models.ResumeHisto
 		key := "resumes/" + pdfFilename
 		url, uploadErr := s3svc.UploadFile(pdfPath, key)
 		if uploadErr != nil {
+			if s3svc.IsLocal() {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to store PDF locally"})
+				return
+			}
 			localURL := fmt.Sprintf("/static/%s", pdfFilename)
 			fmt.Printf("S3 upload failed: %v. Serving local file %s\n", uploadErr, localURL)
 			c.JSON(http.StatusOK, gin.H{

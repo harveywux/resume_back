@@ -21,6 +21,9 @@ import (
 )
 
 func main() {
+	if err := config.ValidateLocalOffline(); err != nil {
+		log.Fatal(err)
+	}
 	appConfig := config.GetAppConfig()
 
 	loc, err := time.LoadLocation(appConfig.TimeZone)
@@ -159,7 +162,9 @@ func main() {
 	}
 
 	jobMatcherService := services.NewJobMatcherService(jobPostingModel, jobMatchModel, logger, copilotAgent, embeddingSvc, ctx)
-	handlers.SetResumeJobMatcherService(jobMatcherService)
+	if !config.ExternalServicesDisabled() {
+		handlers.SetResumeJobMatcherService(jobMatcherService)
+	}
 	handlers.SetChatHistoryModel(chatHistoryModel)
 	handlers.SetChatModels(userModel, jobAppModel)
 	handlers.SetJobMatchModel(jobMatchModel)
@@ -181,7 +186,9 @@ func main() {
 		ChatProfileModel: chatProfileModel,
 		DB:               db,
 	})
-	go knowledgeSvc.SeedIfEmpty(ctx)
+	if !config.ExternalServicesDisabled() {
+		go knowledgeSvc.SeedIfEmpty(ctx)
+	}
 	dismissedJobMatchModel := models.NewDismissedJobMatchModel(db)
 	resumeSkillCacheModel := models.NewResumeSkillCacheModel(db)
 	resumeEmbeddingCacheModel := models.NewResumeEmbeddingCacheModel(db)
@@ -274,7 +281,7 @@ func main() {
 
 	autofillController := controllers.NewAutofillController(userModel, resumeModel)
 
-	aiBackgroundDisabled := strings.EqualFold(strings.TrimSpace(os.Getenv("DISABLE_AI_BACKGROUND_JOBS")), "true")
+	aiBackgroundDisabled := config.ExternalServicesDisabled() || strings.EqualFold(strings.TrimSpace(os.Getenv("DISABLE_AI_BACKGROUND_JOBS")), "true")
 	if aiBackgroundDisabled {
 		logger.Warn("AI background jobs disabled via DISABLE_AI_BACKGROUND_JOBS; benchmark, notifier, scheduled classification backlog, and embedding loops will NOT start", nil)
 	}
@@ -308,7 +315,10 @@ func main() {
 	}
 
 	r := gin.New()
-	r.Use(gin.Logger())
+	// Signed file URLs contain credentials in their query strings.
+	r.Use(gin.LoggerWithFormatter(func(p gin.LogFormatterParams) string {
+		return fmt.Sprintf("%s %q %d %s\n", p.Method, p.Request.URL.Path, p.StatusCode, p.Latency)
+	}))
 	r.Use(gin.Recovery())
 
 	// Create rate limiters
@@ -363,10 +373,17 @@ func main() {
 	})
 
 	// Serve static files without /api prefix
-	r.Static("/static", "./static")
+	r.Use(middleware.LocalOfflineFeatures())
+	if !s3Service.IsLocal() {
+		r.Static("/static", "./static")
+	}
 
 	// Add a dedicated endpoint for PDF downloads with proper headers
 	r.GET("/download/:filename", func(c *gin.Context) {
+		if s3Service.IsLocal() {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
 		filename := c.Param("filename")
 		filepath := "./static/" + filename
 
@@ -495,6 +512,9 @@ func main() {
 				"pdf_margins": "zero_margins_v2",
 			})
 		})
+		if s3Service.IsLocal() {
+			api.GET("/resume/file/:filename", resumeController.DownloadLocalFile)
+		}
 		api.GET("/geo/answers", geoController.GetAnswers)
 
 		// Auth routes using new controllers
@@ -726,6 +746,7 @@ func main() {
 	protectedAI := r.Group("/api")
 	protectedAI.Use(rateLimiters["ai"].Limit())
 	protectedAI.Use(handlers.AuthMiddleware())
+	protectedAI.Use(middleware.RequireCloud())
 	{
 		protectedAI.POST("/experience/optimize", handlers.OptimizeExperience)
 		protectedAI.POST("/experience/optimize-batch", handlers.OptimizeExperienceBatch)
@@ -781,8 +802,12 @@ func main() {
 		resumeGenRoutes.POST("/resume/tailor", handlers.TailorResume(resumeModel, resumeHistoryModel, projectModel))
 	}
 
-	log.Println("Server starting on port 8081")
-	if err := r.Run(":8081"); err != nil {
+	listenAddress := strings.TrimSpace(os.Getenv("HTTP_BIND_ADDR"))
+	if listenAddress == "" {
+		listenAddress = ":8081"
+	}
+	log.Printf("Server listening on %s", listenAddress)
+	if err := r.Run(listenAddress); err != nil {
 		log.Fatal("Failed to start server:", err)
 	}
 }

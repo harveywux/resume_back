@@ -132,6 +132,17 @@ def read_pdf(path: str) -> str:
     methods.append(("poppler", poppler_extract_text))
     if fitz_extract_text is not None and pytesseract is not None:
         methods.append(("tesseract-ocr", ocr_pdf_with_tesseract))
+    # PyMuPDF also bundles an OCR engine. Its language data can be provided
+    # separately on machines without a standalone Tesseract executable.
+    tessdata = os.getenv('TESSDATA_PREFIX')
+    if fitz_extract_text is not None and tessdata and os.path.isfile(os.path.join(tessdata, 'eng.traineddata')):
+        def mupdf_ocr(file_path):
+            with fitz.open(file_path) as document:
+                return "\n".join(
+                    page.get_text(textpage=page.get_textpage_ocr(language='eng', dpi=200, full=True, tessdata=tessdata))
+                    for page in document
+                )
+        methods.append(("PyMuPDF OCR", mupdf_ocr))
 
     for method_name, method_func in methods:
         try:
@@ -210,16 +221,12 @@ def main():
     print(f"Processing file: {path} with extension: {ext}", file=sys.stderr)
 
     if ext == '.pdf':
-        if pdf_extract_text is None:
-            print("PDF extraction not available", file=sys.stderr)
+        try:
+            text = read_pdf(path)
+            print(f"Extracted {len(text)} characters from PDF", file=sys.stderr)
+        except Exception as e:
+            print(f"PDF extraction failed: {e}", file=sys.stderr)
             text = ''
-        else:
-            try:
-                text = read_pdf(path)
-                print(f"Extracted {len(text)} characters from PDF", file=sys.stderr)
-            except Exception as e:
-                print(f"PDF extraction failed: {e}", file=sys.stderr)
-                text = ''
     elif ext in ('.docx', '.doc'):
         if docx is None:
             print("DOCX extraction not available", file=sys.stderr)

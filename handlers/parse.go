@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"resumeai/config"
 	"resumeai/parsers"
 	"resumeai/services"
 
@@ -173,6 +174,15 @@ func ParseResume(c *gin.Context) {
 	phoneRegex := regexp.MustCompile(`\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}`)
 	if match := phoneRegex.FindString(rawText); match != "" {
 		phone = match
+	}
+	if config.ExternalServicesDisabled() {
+		c.JSON(200, gin.H{
+			"structured": parseResumeSimple(rawText, email, phone),
+			"extracted":  extracted,
+			"method":     "simple_fallback",
+			"warning":    "AI parsing is unavailable. Please review the imported details.",
+		})
+		return
 	}
 	prompt := fmt.Sprintf(`Read this resume and return ONE valid JSON object only.
 Do not use markdown.

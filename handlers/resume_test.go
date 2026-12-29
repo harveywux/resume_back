@@ -37,16 +37,6 @@ func setupTestRouter() *gin.Engine {
 	return r
 }
 
-// Mock the Python script execution for testing
-func init() {
-	// Set test environment variables
-	os.Setenv("GEMINI_API_KEY", "test-key")
-	os.Setenv("AWS_ACCESS_KEY_ID", "test-access-key")
-	os.Setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
-	os.Setenv("AWS_REGION", "us-east-1")
-	os.Setenv("AWS_S3_BUCKET", "test-bucket")
-}
-
 func TestGenerateResume_InvalidJSON(t *testing.T) {
 	router := setupTestRouter()
 

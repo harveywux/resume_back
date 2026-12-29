@@ -2,6 +2,7 @@ package services
 
 import (
 	"os"
+	"resumeai/config"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ const (
 
 // JobSyncSchedulerDisabled reports whether scheduled company job sync is disabled.
 func JobSyncSchedulerDisabled() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv(JobSyncSchedulerDisabledEnv)), "true")
+	return config.LocalOffline() || strings.EqualFold(strings.TrimSpace(os.Getenv(JobSyncSchedulerDisabledEnv)), "true")
 }
 
 // JobSyncSchedulerIntervalFromEnv returns how often the scheduler should check

@@ -1,90 +1,67 @@
-name: Backend Tests
+name: Backend Tests and Build
 
 on:
-  push:
-    branches: [ main ]
-    paths:
-      - 'back/**'
-      - '.github/workflows/test.yml'
   pull_request:
-    branches: [ main ]
-    paths:
-      - 'back/**'
-      - '.github/workflows/test.yml'
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test-backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOFLAGS: -mod=readonly
+      GOTOOLCHAIN: local
+      GEMINI_LIVE_TESTS: '0'
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-    
-    - name: Install dependencies
-      run: |
-        go mod download
-        go get -u github.com/stretchr/testify/assert
-    
-    - name: Run unit tests
-      run: |
-        echo "🧪 Running Unit Tests..."
-        go test -v -short ./...
-    
-    - name: Run middleware tests
-      run: |
-        echo "🔧 Testing Middleware..."
-        go test -v ./middleware -timeout 30s
-    
-    - name: Run handler tests
-      run: |
-        echo "📡 Testing Handlers..."
-        go test -v ./handlers -timeout 30s
-    
-    - name: Run integration tests
-      run: |
-        echo "🔗 Running Integration Tests..."
-        go test -v -run Integration ./...
-    
-    - name: Generate coverage report
-      run: |
-        echo "📊 Generating Coverage Report..."
-        go test -v -race -coverprofile=coverage.out -covermode=atomic ./...
-        go tool cover -func=coverage.out
-    
-    - name: Check coverage threshold
-      run: |
-        echo "📈 Checking Coverage Threshold..."
-        coverage=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
-        echo "Total coverage: $coverage%"
-        if (( $(echo "$coverage < 40" | bc -l) )); then
-          echo "⚠️ Warning: Coverage is below 40%"
-        fi
-    
-    - name: Upload coverage to Codecov
-      uses: codecov/codecov-action@v4
-      with:
-        file: coverage.out
-        flags: backend
-        name: backend-coverage
-        fail_ci_if_error: false
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-  lint-backend:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-    
-    - name: Install golangci-lint
-      uses: golangci/golangci-lint-action@v4
-      with:
-        version: latest
-    
-    - name: Run backend linter
-      run: golangci-lint run
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Verify deployment archive checks and rollback
+        run: python3 -B -m unittest discover -s ops/gcp -p test_release.py
+
+      - name: Download and verify dependencies
+        run: |
+          go mod download
+          go mod verify
+
+      - name: Run all backend tests
+        # CI supplies no live API credentials; opt-in Gemini tests stay disabled.
+        run: |
+          go test -race -count=1 -timeout=5m -coverprofile="$RUNNER_TEMP/backend-coverage.out" -covermode=atomic ./...
+          go tool cover -func="$RUNNER_TEMP/backend-coverage.out"
+
+      - name: Build production binary and archive
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          set -euo pipefail
+          release_dir=$(mktemp -d "$RUNNER_TEMP/backend-release.XXXXXX")
+          go build -trimpath -ldflags='-s -w' -o "$release_dir/hihired-api" .
+          cp generate_resume.py parse_resume.py "$release_dir/"
+          chmod 0755 "$release_dir/hihired-api"
+          chmod 0644 "$release_dir/generate_resume.py" "$release_dir/parse_resume.py"
+          tar -czf "$RUNNER_TEMP/backend.tar.gz" -C "$release_dir" hihired-api generate_resume.py parse_resume.py
+          diff -u <(printf '%s\n' hihired-api generate_resume.py parse_resume.py) <(tar -tzf "$RUNNER_TEMP/backend.tar.gz")
+
+      - name: Upload backend release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-release
+          path: ${{ runner.temp }}/backend.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

@@ -153,12 +153,13 @@ func TailorResume(resumeModel *models.ResumeModel, resumeHistoryModel *models.Re
 			tailoredHTML = renderFallbackTailorHTML(resume, experiences, polishedMaps, tailoredSummary, tailoredProjects)
 		}
 
-		// Ensure output directory
-		saveDir := "./static"
-		if err := os.MkdirAll(saveDir, os.ModePerm); err != nil {
+		// Keep local generation intermediates scoped to this request.
+		saveDir, cleanupOutput, err := resumeOutputDirectory()
+		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create output directory"})
 			return
 		}
+		defer cleanupOutput()
 
 		timestamp := time.Now().UnixNano()
 
@@ -792,4 +793,3 @@ func getFallbackTemplateCSS(selectedFormat string) string {
 `
 	}
 }
-

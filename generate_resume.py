@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import tempfile
 from subprocess import run
 import shutil
 from pathlib import Path
@@ -62,6 +63,9 @@ def generate_pdf_resume(template_name, user_data, output_path):
         # Log system info for debugging
         system_info = get_system_info()
         preferred_engine = (user_data.get('engine') or '').lower()
+        if os.getenv('PDF_RESTRICTED') == 'true':
+            # Do not fall back to engines that can fetch user-supplied URLs.
+            preferred_engine = 'chromium-strict'
         skip_chrome = preferred_engine in {'wkhtml', 'wkhtmltopdf', 'wkhtml-strict', 'none'}
         require_chrome = preferred_engine in {'chromium-strict', 'chromium_required'}
         chrome_result = None
@@ -73,7 +77,6 @@ def generate_pdf_resume(template_name, user_data, output_path):
             with open(html_path, 'r', encoding='utf-8') as f:
                 html_content = f.read()
                 print(f"HTML Content Length: {len(html_content)} characters")
-                print(f"HTML Content Preview (first 500 chars): {html_content[:500]}")
                 # Check for specific CSS properties
                 if '@page' in html_content:
                     print("Found @page CSS rule in HTML")
@@ -143,9 +146,16 @@ def _try_generate_pdf_with_chrome(html_path: str, output_path: str) -> bool:
         file_url = _file_uri(html_path)
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            context = browser.new_context()
+            restricted = os.getenv('PDF_RESTRICTED') == 'true'
+            context = browser.new_context(java_script_enabled=not restricted)
             page = context.new_page()
-            page.goto(file_url, wait_until='load')
+            if restricted:
+                # Use an opaque origin; only embedded CSS, data images and local
+                # installed fonts are needed for a self-contained resume.
+                context.route("**/*", lambda route: route.abort())
+                page.set_content(Path(html_path).read_text(encoding='utf-8'), wait_until='load')
+            else:
+                page.goto(file_url, wait_until='load')
             page.emulate_media(media='print')
             # Prefer CSS @page size from HTML (Letter with margin 0 is already injected)
             page.pdf(
@@ -163,6 +173,8 @@ def _try_generate_pdf_with_chrome(html_path: str, output_path: str) -> bool:
         print(f"Playwright path failed: {e}")
         # Try binary as fallback
 
+    if os.getenv('PDF_RESTRICTED') == 'true':
+        return False
     # Option B: Chromium/Chrome executable
     chromium_bin = _locate_chrome_binary() 
     file_url = _file_uri(html_path)
@@ -171,15 +183,20 @@ def _try_generate_pdf_with_chrome(html_path: str, output_path: str) -> bool:
         chromium_bin,
         '--headless=new',
         '--disable-gpu',
-        '--no-sandbox',
+        '--no-pdf-header-footer',
         '--print-to-pdf-no-header',
         f'--print-to-pdf={os.path.abspath(output_path)}',
         '--disable-dev-shm-usage',
         file_url,
     ]
     try:
-        print(f"Running chromium CLI: {' '.join(cmd)}")
-        res = run(cmd, capture_output=True, text=True)
+        # Each export needs its own profile when the user's browser is already open.
+        with tempfile.TemporaryDirectory(prefix='hihired-pdf-') as profile:
+            cmd[1:1] = [f'--user-data-dir={profile}', '--no-first-run', '--no-default-browser-check']
+            if os.name != 'nt':
+                cmd.insert(1, '--no-sandbox')  # Existing Linux container runs as root.
+            print(f"Running chromium CLI: {' '.join(cmd)}")
+            res = run(cmd, capture_output=True, text=True, errors='replace', timeout=90)
         if res.returncode == 0 and os.path.exists(output_path):
             return True
         print(f"Chromium CLI stderr: {res.stderr}")

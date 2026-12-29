@@ -16,12 +16,25 @@ import (
 )
 
 type S3Service struct {
-	s3Client *s3.S3
-	bucket   string
-	region   string
+	s3Client    *s3.S3
+	bucket      string
+	region      string
+	localDir    string
+	publicURL   string
+	signingKey  []byte
+	diskBackend string
 }
 
 func NewS3Service() (*S3Service, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("STORAGE_BACKEND"))) {
+	case "local":
+		return newLocalStorage()
+	case "filesystem":
+		return newFilesystemStorage()
+	case "", "s3":
+	default:
+		return nil, fmt.Errorf("unsupported STORAGE_BACKEND")
+	}
 	// Get AWS credentials from environment variables
 	accessKey := os.Getenv("AWS_ACCESS_KEY_ID")
 	secretKey := os.Getenv("AWS_SECRET_ACCESS_KEY")
@@ -51,8 +64,21 @@ func NewS3Service() (*S3Service, error) {
 	}, nil
 }
 
+func (s *S3Service) BackendName() string {
+	if s.IsLocal() {
+		if s.diskBackend != "" {
+			return s.diskBackend
+		}
+		return "local"
+	}
+	return "s3"
+}
+
 // UploadFile uploads a file to S3 and returns the download URL
 func (s *S3Service) UploadFile(filePath, fileName string) (string, error) {
+	if s.IsLocal() {
+		return s.uploadLocalFile(filePath, fileName)
+	}
 	// Read file content
 	fileContent, err := os.ReadFile(filePath)
 	if err != nil {
@@ -92,6 +118,9 @@ func (s *S3Service) UploadFile(filePath, fileName string) (string, error) {
 
 // GeneratePresignedURL generates a presigned URL for secure downloads
 func (s *S3Service) GeneratePresignedURL(fileName string) (string, error) {
+	if s.IsLocal() {
+		return s.localDownloadURL(fileName, time.Now())
+	}
 	req, _ := s.s3Client.GetObjectRequest(&s3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(fileName),
@@ -108,6 +137,18 @@ func (s *S3Service) GeneratePresignedURL(fileName string) (string, error) {
 
 // DeleteFile deletes a file from S3
 func (s *S3Service) DeleteFile(fileName string) error {
+	if s.IsLocal() {
+		key, err := s.LocalKey(fileName)
+		if err != nil {
+			return err
+		}
+		root, err := os.OpenRoot(s.localDir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		return root.Remove(key)
+	}
 	// Create S3 delete input
 	input := &s3.DeleteObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -126,6 +167,9 @@ func (s *S3Service) DeleteFile(fileName string) error {
 
 // DownloadBytes downloads an object from S3 and returns its raw bytes.
 func (s *S3Service) DownloadBytes(key string) ([]byte, error) {
+	if s.IsLocal() {
+		return s.downloadLocalBytes(key)
+	}
 	if strings.TrimSpace(key) == "" {
 		return nil, fmt.Errorf("s3 key is required")
 	}
@@ -156,6 +200,9 @@ func (s *S3Service) DownloadBytes(key string) ([]byte, error) {
 
 // validate checks if the S3Service configuration is valid
 func (s *S3Service) validate() error {
+	if s.IsLocal() {
+		return nil
+	}
 	if s.bucket == "" {
 		return fmt.Errorf("bucket name is required")
 	}
