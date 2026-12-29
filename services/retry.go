@@ -11,6 +11,7 @@ type RetryConfig struct {
 	MaxAttempts    int
 	InitialBackoff time.Duration
 	MaxBackoff     time.Duration
+	wait           func(context.Context, time.Duration) error
 }
 
 func DefaultRetryConfig() RetryConfig {
@@ -29,10 +30,6 @@ type RetryOpts struct {
 	Endpoint string
 	Logger   retryLogger
 }
-
-// retrySleep is a package-private indirection so tests can swap real sleep for a recorder.
-// Must not wrap with context — callers pass ctx separately.
-var retrySleep = time.Sleep
 
 // CallWithRateLimitRetry invokes fn, retrying on rate-limit errors only
 // (per IsRateLimitErr) with exponential backoff. Non-rate-limit errors are
@@ -60,6 +57,10 @@ func CallWithRateLimitRetry[T any](
 	}
 
 	backoff := cfg.InitialBackoff
+	wait := cfg.wait
+	if wait == nil {
+		wait = sleepWithCtx
+	}
 	var lastErr error
 	var totalWait time.Duration
 
@@ -90,7 +91,7 @@ func CallWithRateLimitRetry[T any](
 			})
 		}
 
-		if err := sleepWithCtx(ctx, backoff); err != nil {
+		if err := wait(ctx, backoff); err != nil {
 			return zero, err
 		}
 		totalWait += backoff
@@ -114,14 +115,10 @@ func sleepWithCtx(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return nil
 	}
-	// Indirection through retrySleep lets tests observe/replace the sleep.
-	done := make(chan struct{})
-	go func() {
-		retrySleep(d)
-		close(done)
-	}()
+	timer := time.NewTimer(d)
+	defer timer.Stop()
 	select {
-	case <-done:
+	case <-timer.C:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

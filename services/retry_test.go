@@ -41,13 +41,15 @@ func (c *captureLogger) find(msg string) *capturedLog {
 	return nil
 }
 
-func withFakeSleep(t *testing.T) *[]time.Duration {
-	t.Helper()
-	orig := retrySleep
-	recorded := []time.Duration{}
-	retrySleep = func(d time.Duration) { recorded = append(recorded, d) }
-	t.Cleanup(func() { retrySleep = orig })
-	return &recorded
+func withFakeSleep(recorded *[]time.Duration) RetryConfig {
+	cfg := DefaultRetryConfig()
+	cfg.wait = func(ctx context.Context, d time.Duration) error {
+		if recorded != nil {
+			*recorded = append(*recorded, d)
+		}
+		return ctx.Err()
+	}
+	return cfg
 }
 
 func TestRetry_SucceedsOnFirstAttempt(t *testing.T) {
@@ -62,9 +64,8 @@ func TestRetry_SucceedsOnFirstAttempt(t *testing.T) {
 }
 
 func TestRetry_SucceedsOnSecondAttempt(t *testing.T) {
-	withFakeSleep(t)
 	calls := 0
-	got, err := CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	got, err := CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) {
 			calls++
 			if calls < 2 {
@@ -80,9 +81,8 @@ func TestRetry_SucceedsOnSecondAttempt(t *testing.T) {
 }
 
 func TestRetry_SucceedsOnThirdAttempt(t *testing.T) {
-	withFakeSleep(t)
 	calls := 0
-	_, err := CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	_, err := CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) {
 			calls++
 			if calls < 3 {
@@ -97,9 +97,8 @@ func TestRetry_SucceedsOnThirdAttempt(t *testing.T) {
 }
 
 func TestRetry_ExhaustsRetries_ReturnsLastError(t *testing.T) {
-	withFakeSleep(t)
 	calls := 0
-	_, err := CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	_, err := CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) {
 			calls++
 			return 0, errors.New("429 attempt")
@@ -159,12 +158,12 @@ func TestRetry_ContextCancelled_DuringBackoff(t *testing.T) {
 }
 
 func TestRetry_ExponentialBackoff_TimingBudget(t *testing.T) {
-	recorded := withFakeSleep(t)
-	_, _ = CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	var recorded []time.Duration
+	_, _ = CallWithRateLimitRetry(context.Background(), withFakeSleep(&recorded),
 		func(ctx context.Context) (int, error) { return 0, errors.New("429") },
 		RetryOpts{Endpoint: "test"},
 	)
-	assert.Equal(t, []time.Duration{1 * time.Second, 2 * time.Second}, *recorded)
+	assert.Equal(t, []time.Duration{1 * time.Second, 2 * time.Second}, recorded)
 }
 
 func TestRetry_FeatureFlagDisabled_RunsOnce(t *testing.T) {
@@ -183,9 +182,8 @@ func TestRetry_FeatureFlagDisabled_RunsOnce(t *testing.T) {
 
 func TestRetry_FeatureFlagEnabled_RetriesAsNormal(t *testing.T) {
 	t.Setenv("GEMINI_RETRY_ENABLED", "true")
-	withFakeSleep(t)
 	calls := 0
-	_, _ = CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	_, _ = CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) { calls++; return 0, errors.New("429") },
 		RetryOpts{Endpoint: "test"},
 	)
@@ -194,9 +192,8 @@ func TestRetry_FeatureFlagEnabled_RetriesAsNormal(t *testing.T) {
 
 func TestRetry_FeatureFlagUnset_DefaultsToEnabled(t *testing.T) {
 	t.Setenv("GEMINI_RETRY_ENABLED", "")
-	withFakeSleep(t)
 	calls := 0
-	_, err := CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	_, err := CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) {
 			calls++
 			if calls < 2 {
@@ -223,10 +220,9 @@ func TestRetry_GenericReturnType_Struct(t *testing.T) {
 }
 
 func TestRetry_LogEmitted_OnRetry(t *testing.T) {
-	withFakeSleep(t)
 	lg := &captureLogger{}
 	calls := 0
-	_, _ = CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	_, _ = CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) {
 			calls++
 			if calls < 2 {
@@ -246,9 +242,8 @@ func TestRetry_LogEmitted_OnRetry(t *testing.T) {
 }
 
 func TestRetry_LogEmitted_OnExhaustion(t *testing.T) {
-	withFakeSleep(t)
 	lg := &captureLogger{}
-	_, _ = CallWithRateLimitRetry(context.Background(), DefaultRetryConfig(),
+	_, _ = CallWithRateLimitRetry(context.Background(), withFakeSleep(nil),
 		func(ctx context.Context) (int, error) { return 0, errors.New("429") },
 		RetryOpts{Endpoint: "chat", Logger: lg},
 	)
