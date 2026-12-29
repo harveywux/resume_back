@@ -21,6 +21,13 @@ import (
 )
 
 func main() {
+	// The timers run one isolated task, never a second HTTP server.
+	if len(os.Args) == 2 && (os.Args[1] == "sync-public-jobs" || os.Args[1] == "refresh-job-matches") {
+		if err := services.RunJobTask(os.Args[1]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if err := config.ValidateLocalOffline(); err != nil {
 		log.Fatal(err)
 	}
@@ -160,7 +167,7 @@ func main() {
 	}
 
 	jobMatcherService := services.NewJobMatcherService(jobPostingModel, jobMatchModel, logger, copilotAgent, embeddingSvc, ctx)
-	if !config.ExternalServicesDisabled() {
+	if !config.ExternalServicesDisabled() && !config.KeywordJobMatchingEnabled() {
 		handlers.SetResumeJobMatcherService(jobMatcherService)
 	}
 	handlers.SetChatHistoryModel(chatHistoryModel)
@@ -193,6 +200,17 @@ func main() {
 	services.SetSkillInferenceDBCache(resumeSkillCacheModel)
 	services.SetJobMatcherEmbeddingDBCache(resumeEmbeddingCacheModel)
 	jobsController := controllers.NewJobsController(jobCompanyModel, jobPostingModel, jobSyncModel, jobMatchModel, dismissedJobMatchModel, jobMatcherService, jobsService)
+	if config.KeywordJobMatchingEnabled() {
+		// Profile writes also cover PDF exports. Queue them once after commit.
+		scheduler := services.NewKeywordJobScheduler(resumeModel, jobMatcherService, logger)
+		interval := 24 * time.Hour
+		if os.Getenv("KEYWORD_MATCH_DAILY_TIMER") == "systemd" {
+			interval = 0 // host timer survives restarts and catches up after downtime
+		}
+		scheduler.Start(ctx, interval)
+		resumeModel.SetProfileSavedHook(scheduler.QueueUser)
+		jobsController.SetKeywordMatchingPending(scheduler.Pending)
+	}
 	jobAppController := controllers.NewJobApplicationController(jobAppModel, jobPostingModel, jobMatchModel)
 	geoService := services.NewGeoService(time.Now().UTC())
 	if jobIntentAgent, err := services.NewJobIntentAgent(); err != nil {
@@ -300,7 +318,9 @@ func main() {
 	benchmarkCtrl := controllers.NewBenchmarkController(benchmarkSvc, ctx)
 	if !aiBackgroundDisabled {
 		benchmarkSvc.StartScheduler(ctx)
-		jobMatchNotifier.Start(ctx, 100*time.Hour)
+		if !config.KeywordJobMatchingEnabled() {
+			jobMatchNotifier.Start(ctx, 100*time.Hour)
+		}
 	}
 
 	r := gin.New()
@@ -566,7 +586,7 @@ func main() {
 		protected.PUT("/projects/:id", projectController.UpdateProject)
 		protected.DELETE("/projects/:id", projectController.DeleteProject)
 
-		protected.POST("/jobs/matches", jobsController.ComputeMatches)
+		protected.POST("/jobs/matches", rateLimiters["general"].Limit(), jobsController.ComputeMatches)
 		protected.GET("/jobs/matches", jobsController.ListMatchedJobs)
 		protected.POST("/jobs/matches/dismiss", jobsController.DismissMatch)
 		protected.POST("/jobs/matches/undismiss", jobsController.UndismissMatch)

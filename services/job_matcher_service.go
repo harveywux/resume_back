@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode"
 
+	"resumeai/config"
 	"resumeai/models"
 	"resumeai/utils"
 )
@@ -153,6 +154,9 @@ func (s *jobMatcherService) MatchAndStore(ctx context.Context, input ResumeJobMa
 	}
 	if strings.TrimSpace(input.ResumeHash) == "" {
 		return nil, ErrMissingResumeHash
+	}
+	if config.KeywordJobMatchingEnabled() {
+		return s.matchKeywords(ctx, input)
 	}
 
 	// Two-pass approach:

@@ -146,6 +146,7 @@ type JobIngestionService struct {
 	postingModel         *models.JobPostingModel
 	syncRunModel         *models.JobSyncRunModel
 	providers            map[string]ATSProvider
+	publicBoardsOnly     bool
 	logger               *utils.Logger
 	clock                func() time.Time
 	embeddingSvc         *EmbeddingService
@@ -267,7 +268,7 @@ func (s *JobIngestionService) SyncCompany(ctx context.Context, companyID int) (*
 				s.logger.Warn("job sync run failed", map[string]interface{}{"company_id": company.ID, "provider": company.ATSProvider, "error": finishErr.Error()})
 			}
 			var err error
-			if shouldKeepCompanyActiveAfterSyncFailure(finishErr) {
+			if s.publicBoardsOnly || shouldKeepCompanyActiveAfterSyncFailure(finishErr) {
 				err = s.companyModel.RecordTransientSyncFailure(company.ID, syncedAt, status, truncated)
 			} else {
 				err = s.companyModel.RecordSyncFailure(company.ID, syncedAt, status, truncated)
@@ -335,7 +336,7 @@ func (s *JobIngestionService) SyncCompany(ctx context.Context, companyID int) (*
 	if len(newIDs) > 0 && s.embeddingSvc != nil {
 		go s.embedJobPostingsBatch(s.ctx, newIDs)
 	}
-	if len(classifyIDs) > 0 {
+	if len(classifyIDs) > 0 && !s.publicBoardsOnly {
 		s.enqueueClassifyJobPostings(classifyIDs)
 	}
 	return result, nil

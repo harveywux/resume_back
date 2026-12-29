@@ -52,7 +52,7 @@ func LocalOfflineFeatures() gin.HandlerFunc {
 				blocked = true
 			}
 		}
-		if c.Request.Method == http.MethodPost && (path == "/api/jobs/matches" || strings.HasPrefix(path, "/api/admin/jobs/companies")) {
+		if c.Request.Method == http.MethodPost && ((path == "/api/jobs/matches" && !config.KeywordJobMatchingEnabled()) || strings.HasPrefix(path, "/api/admin/jobs/companies")) {
 			blocked = true
 		}
 		if blocked {

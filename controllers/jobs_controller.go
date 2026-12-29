@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -15,20 +16,27 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"resumeai/config"
 	"resumeai/models"
 	"resumeai/services"
 	"resumeai/utils"
 )
 
 type JobsController struct {
-	companies  *models.JobCompanyModel
-	postings   *models.JobPostingModel
-	syncRuns   *models.JobSyncRunModel
-	matches    *models.ResumeJobMatchModel
-	dismissals *models.DismissedJobMatchModel
-	matcher    services.ResumeJobMatcher
-	ingest     *services.JobIngestionService
-	importer   *services.CompanyImportService
+	companies      *models.JobCompanyModel
+	postings       *models.JobPostingModel
+	syncRuns       *models.JobSyncRunModel
+	matches        *models.ResumeJobMatchModel
+	dismissals     *models.DismissedJobMatchModel
+	matcher        services.ResumeJobMatcher
+	ingest         *services.JobIngestionService
+	importer       *services.CompanyImportService
+	keywordPending func(int) bool
+}
+
+// SetKeywordMatchingPending wires the scheduler before the HTTP server starts.
+func (jc *JobsController) SetKeywordMatchingPending(pending func(int) bool) {
+	jc.keywordPending = pending
 }
 
 func NewJobsController(companies *models.JobCompanyModel, postings *models.JobPostingModel, syncRuns *models.JobSyncRunModel, matches *models.ResumeJobMatchModel, dismissals *models.DismissedJobMatchModel, matcher services.ResumeJobMatcher, ingest *services.JobIngestionService) *JobsController {
@@ -459,23 +467,27 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 		return
 	}
 
+	keywordOnly := config.KeywordJobMatchingEnabled()
+	if keywordOnly {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+	}
 	var req struct {
-		Position          string   `json:"position"`
-		Name              string   `json:"name"`
-		Email             string   `json:"email"`
-		Summary           string   `json:"summary"`
-		Experience        string   `json:"experience"`
-		Education         string   `json:"education"`
-		JobDescription    string   `json:"jobDescription"`
-		Location          string   `json:"location"`
-		Skills            []string `json:"skills"`
-		HtmlContent       string   `json:"htmlContent"`
-		CandidateJobLimit int      `json:"candidateJobLimit"`
-		MaxResults        int      `json:"maxResults"`
-		QuickMode         bool     `json:"quickMode"` // If true, skip AI filter for instant results
-		ExcludeKeywords   []string `json:"exclude_keywords"`
-		USOnly            bool     `json:"us_only"`
-		RemoteOnly        bool     `json:"remote_only"`
+		Position          string          `json:"position"`
+		Name              string          `json:"name"`
+		Email             string          `json:"email"`
+		Summary           json.RawMessage `json:"summary"`
+		Experience        json.RawMessage `json:"experience"`
+		Education         json.RawMessage `json:"education"`
+		JobDescription    string          `json:"jobDescription"`
+		Location          string          `json:"location"`
+		Skills            json.RawMessage `json:"skills"`
+		HtmlContent       string          `json:"htmlContent"`
+		CandidateJobLimit int             `json:"candidateJobLimit"`
+		MaxResults        int             `json:"maxResults"`
+		QuickMode         bool            `json:"quickMode"` // If true, skip AI filter for instant results
+		ExcludeKeywords   []string        `json:"exclude_keywords"`
+		USOnly            bool            `json:"us_only"`
+		RemoteOnly        bool            `json:"remote_only"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -483,16 +495,20 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 		return
 	}
 
+	summary := strings.Join(services.MatchFieldValues(string(req.Summary)), " ")
+	experience := strings.Join(services.MatchFieldValues(string(req.Experience)), " ")
+	education := strings.Join(services.MatchFieldValues(string(req.Education)), " ")
+	skills := services.MatchFieldValues(string(req.Skills))
 	hashInput := services.ResumeHashInput{
 		Position:       req.Position,
 		Name:           req.Name,
 		Email:          req.Email,
-		Summary:        req.Summary,
-		Experience:     req.Experience,
-		Education:      req.Education,
+		Summary:        summary,
+		Experience:     experience,
+		Education:      education,
 		JobDescription: req.JobDescription,
 		Location:       req.Location,
-		Skills:         req.Skills,
+		Skills:         skills,
 		HtmlContent:    req.HtmlContent,
 	}
 
@@ -502,12 +518,12 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 		UserID:            userID,
 		ResumeHash:        resumeHash,
 		Position:          req.Position,
-		Summary:           req.Summary,
-		Experience:        req.Experience,
-		Education:         req.Education,
+		Summary:           summary,
+		Experience:        experience,
+		Education:         education,
 		JobDescription:    req.JobDescription,
 		PreferredLocation: req.Location,
-		Skills:            req.Skills,
+		Skills:            skills,
 		CandidateJobLimit: req.CandidateJobLimit,
 		MaxResults:        req.MaxResults,
 		QuickMode:         req.QuickMode,
@@ -517,7 +533,7 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 
 	// If quick mode was used, start background job to run full matching with AI filter
 	aiFilterPending := false
-	if req.QuickMode {
+	if req.QuickMode && !keywordOnly && err == nil {
 		aiFilterPending = true
 		// Run full matching in background
 		go func() {
@@ -538,7 +554,7 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 
 	filteredMatches := make([]*models.ResumeJobMatchRecord, 0, len(matches))
 	for _, match := range matches {
-		if utils.JobLooksLikeInternRole(match.JobTitle, match.JobDescription) {
+		if models.MatchIsIntern(match.JobTitle, match.JobDescription) {
 			continue
 		}
 		if req.RemoteOnly && !strings.Contains(strings.ToLower(match.JobRemoteType), "remote") {
@@ -565,10 +581,11 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 		"matches":         matches,
 		"topMatches":      topMatches,
 		"aiFilterPending": aiFilterPending,
+		"keywordOnly":     keywordOnly,
 	})
 
 	// Pre-generate fit reasons for top 10 matches in background
-	if len(matches) > 0 {
+	if !keywordOnly && len(matches) > 0 {
 		pregenMatches := matches
 		if len(pregenMatches) > 10 {
 			pregenMatches = pregenMatches[:10]
@@ -576,8 +593,8 @@ func (jc *JobsController) ComputeMatches(c *gin.Context) {
 		resumeData := map[string]interface{}{
 			"name":    req.Name,
 			"email":   req.Email,
-			"summary": req.Summary,
-			"skills":  strings.Join(req.Skills, ", "),
+			"summary": summary,
+			"skills":  strings.Join(skills, ", "),
 		}
 		go func() {
 			for _, match := range pregenMatches {
@@ -636,6 +653,11 @@ func (jc *JobsController) ListMatchedJobs(c *gin.Context) {
 		}
 	}
 
+	keywordOnly := config.KeywordJobMatchingEnabled()
+	if keywordOnly && limit > 100 {
+		limit = 100
+	}
+	pending := keywordOnly && jc.keywordPending != nil && jc.keywordPending(userID)
 	resumeHash := strings.TrimSpace(c.Query("resume_hash"))
 	excludeKeywords := parseExcludeKeywords(c.Query("exclude_keywords"))
 	usOnly := c.Query("us_only") == "true"
@@ -661,7 +683,7 @@ func (jc *JobsController) ListMatchedJobs(c *gin.Context) {
 
 	filteredMatches := make([]*models.ResumeJobMatchRecord, 0, len(matches))
 	for _, match := range matches {
-		if utils.JobLooksLikeInternRole(match.JobTitle, match.JobDescription) {
+		if models.MatchIsIntern(match.JobTitle, match.JobDescription) {
 			continue
 		}
 		if !utils.IsSupportedJobLocation(match.JobLocation, match.JobRemoteType) {
@@ -691,10 +713,12 @@ func (jc *JobsController) ListMatchedJobs(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"resumeHash": effectiveHash,
-		"count":      len(matches),
-		"matches":    matches,
-		"topMatches": topMatches,
+		"resumeHash":      effectiveHash,
+		"matchingPending": pending,
+		"keywordOnly":     keywordOnly,
+		"count":           len(matches),
+		"matches":         matches,
+		"topMatches":      topMatches,
 	})
 }
 

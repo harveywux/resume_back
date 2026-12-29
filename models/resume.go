@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lib/pq"
@@ -90,11 +91,76 @@ type ExperienceRecord struct {
 }
 
 type ResumeModel struct {
-	DB *sql.DB
+	DB               *sql.DB
+	profileHookMu    sync.RWMutex
+	profileSavedHook func(int)
 }
 
 func NewResumeModel(db *sql.DB) *ResumeModel {
 	return &ResumeModel{DB: db}
+}
+
+// SetProfileSavedHook installs a fast, non-blocking notification callback.
+// Matching is queued separately and never becomes part of the save transaction.
+func (m *ResumeModel) SetProfileSavedHook(hook func(int)) {
+	m.profileHookMu.Lock()
+	defer m.profileHookMu.Unlock()
+	m.profileSavedHook = hook
+}
+
+// NotifyProfileSaved also covers job preferences stored outside the resume row.
+func (m *ResumeModel) NotifyProfileSaved(userID int) {
+	if m == nil || userID <= 0 {
+		return
+	}
+	m.profileHookMu.RLock()
+	hook := m.profileSavedHook
+	m.profileHookMu.RUnlock()
+	if hook != nil {
+		hook(userID)
+	}
+}
+
+// ListKeywordMatchingUserIDs includes cleared profiles so stale matches can be removed.
+func (m *ResumeModel) ListKeywordMatchingUserIDs(ctx context.Context) ([]int, error) {
+	rows, err := m.DB.QueryContext(ctx, `SELECT id FROM users ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// GetKeywordMatchingProfile reads only matching data; no email preferences are needed.
+// A LEFT JOIN allows profiles saved before the first resume to participate.
+func (m *ResumeModel) GetKeywordMatchingProfile(ctx context.Context, userID int) (*ResumeWithUser, error) {
+	item := &ResumeWithUser{}
+	var summary, skills, preferences string
+	err := m.DB.QueryRowContext(ctx, `
+		SELECT COALESCE(r.id, 0), u.id, COALESCE(r.summary::text, ''),
+		       COALESCE(r.skills::text, '[]'), COALESCE(r.skills_categorized, ''),
+		       COALESCE(r.experience, ''), COALESCE(r.education, ''),
+		       COALESCE(r.job_description, ''), COALESCE(r.location, ''),
+		       COALESCE(u.job_preferences::text, '{}')
+		FROM users u LEFT JOIN resumes r ON r.user_id = u.id WHERE u.id = $1
+	`, userID).Scan(&item.Resume.ID, &item.Resume.UserID, &summary, &skills,
+		&item.Resume.SkillsCategorized, &item.Resume.Experience, &item.Resume.Education,
+		&item.Resume.JobDescription, &item.Resume.Location, &preferences)
+	if err != nil {
+		return nil, err
+	}
+	item.Resume.Summary = json.RawMessage(summary)
+	item.Resume.Skills = json.RawMessage(skills)
+	item.JobPreferences = json.RawMessage(preferences)
+	return item, nil
 }
 
 func (m *ResumeModel) GetByUserID(userID int) (*Resume, error) {
@@ -164,6 +230,7 @@ func (m *ResumeModel) SaveProfile(ctx context.Context, userID int, input ResumeP
 				return nil, err
 			}
 		}
+		m.NotifyProfileSaved(userID)
 		return resume, nil
 	} else if !isUndefinedColumnError(err) {
 		return nil, err
@@ -179,6 +246,7 @@ func (m *ResumeModel) SaveProfile(ctx context.Context, userID int, input ResumeP
 		}
 	}
 
+	m.NotifyProfileSaved(userID)
 	return resume, nil
 }
 
@@ -846,7 +914,11 @@ func (m *ResumeModel) replaceExperiences(ctx context.Context, resumeID int, expe
 
 // GetExperiencesByResumeID fetches structured experiences for a resume.
 func (m *ResumeModel) GetExperiencesByResumeID(resumeID int) ([]ExperienceRecord, error) {
-	rows, err := m.DB.Query(`
+	return m.GetExperiencesByResumeIDContext(context.Background(), resumeID)
+}
+
+func (m *ResumeModel) GetExperiencesByResumeIDContext(ctx context.Context, resumeID int) ([]ExperienceRecord, error) {
+	rows, err := m.DB.QueryContext(ctx, `
 		SELECT id, job_title, company, city, state, start_date, end_date, currently_working, description
 		FROM experiences
 		WHERE resume_id = $1

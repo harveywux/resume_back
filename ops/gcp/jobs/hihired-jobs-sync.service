@@ -1,0 +1,27 @@
+[Unit]
+Description=HiHired public Greenhouse and Lever job sync
+Wants=network-online.target
+After=network-online.target postgresql@18-main.service
+
+[Service]
+Type=oneshot
+User=hihired-jobs
+Group=hihired-jobs
+WorkingDirectory=/opt/hihired/backend
+ExecStart=/opt/hihired/backend/hihired-api sync-public-jobs
+Environment=PGHOST=/var/run/postgresql PGUSER=hihired-jobs PGDATABASE=hihired PGSSLMODE=disable
+Environment=DISABLE_JOB_AUTO_CLASSIFICATION=true DISABLE_AI_BACKGROUND_JOBS=true
+TimeoutStartSec=45min
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+InaccessiblePaths=/etc/hihired /var/lib/hihired
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=link-local 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7
+MemoryMax=768M
+CPUQuota=75%
+UMask=0077

@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh saved resume matches daily
+
+[Timer]
+OnCalendar=*-*-* 12:30:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

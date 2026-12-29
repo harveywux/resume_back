@@ -10,6 +10,12 @@ func LocalOffline() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("LOCAL_OFFLINE")), "true")
 }
 
+// KeywordJobMatchingEnabled permits local scoring against the job database.
+// This does not authorize any network calls, email, or other integrations.
+func KeywordJobMatchingEnabled() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("ENABLE_KEYWORD_JOB_MATCHING")), "true")
+}
+
 // A public deployment can run without third-party integrations while keeping
 // production storage, HTTPS, and normal account authentication enabled.
 func ExternalServicesDisabled() bool {

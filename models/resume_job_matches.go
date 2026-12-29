@@ -1,31 +1,34 @@
 package models
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/lib/pq"
+	"resumeai/config"
 	"resumeai/utils"
 )
 
 // ResumeJobMatchRecord represents a stored match enriched with job metadata.
 type ResumeJobMatchRecord struct {
-	ID             int64     `json:"id"`
-	UserID         int       `json:"user_id"`
-	ResumeHash     string    `json:"resume_hash"`
-	JobPostingID   int64     `json:"job_posting_id"`
-	MatchScore     float64   `json:"match_score"`
-	MatchedAt      time.Time `json:"matched_at"`
-	JobTitle       string    `json:"job_title"`
-	JobLocation    string    `json:"job_location"`
-	JobRemoteType  string    `json:"job_remote_type"`
-	JobDepartment  string    `json:"job_department"`
-	JobEmployment  string    `json:"job_employment_type"`
-	JobURL         string    `json:"job_url"`
-	JobDescription string    `json:"job_description"`
+	ID             int64      `json:"id"`
+	UserID         int        `json:"user_id"`
+	ResumeHash     string     `json:"resume_hash"`
+	JobPostingID   int64      `json:"job_posting_id"`
+	MatchScore     float64    `json:"match_score"`
+	MatchedAt      time.Time  `json:"matched_at"`
+	JobTitle       string     `json:"job_title"`
+	JobLocation    string     `json:"job_location"`
+	JobRemoteType  string     `json:"job_remote_type"`
+	JobDepartment  string     `json:"job_department"`
+	JobEmployment  string     `json:"job_employment_type"`
+	JobURL         string     `json:"job_url"`
+	JobDescription string     `json:"job_description"`
 	CompanyID      *int       `json:"company_id,omitempty"`
 	CompanyName    *string    `json:"company_name,omitempty"`
 	JobPostedAt    *time.Time `json:"job_posted_at,omitempty"`
@@ -41,6 +44,7 @@ type ResumeJobMatchRecord struct {
 type JobMatchCreate struct {
 	JobPostingID int64
 	MatchScore   float64
+	FitReasons   []string
 }
 
 // ResumeJobMatchModel handles persistence for resume job matches.
@@ -48,9 +52,71 @@ type ResumeJobMatchModel struct {
 	db *sql.DB
 }
 
+var internshipTitle = regexp.MustCompile(`(?i)\b(?:intern(?:s|ship|ships)?|co[ -]?op|trainee|apprentice(?:ship)?)\b`)
+
+// MatchIsIntern checks the advertised role. In keyword mode avoid treating
+// ordinary phrases like "internal tools" and "international teams" as internships.
+func MatchIsIntern(title, description string) bool {
+	if config.KeywordJobMatchingEnabled() {
+		return internshipTitle.MatchString(title)
+	}
+	return utils.JobLooksLikeInternRole(title, description)
+}
+
 // NewResumeJobMatchModel constructs a ResumeJobMatchModel.
 func NewResumeJobMatchModel(db *sql.DB) *ResumeJobMatchModel {
 	return &ResumeJobMatchModel{db: db}
+}
+
+// SaveKeywordMatches publishes the result set and latest snapshot together.
+// A slower earlier run cannot advance the newest marker. Keep matching row IDs
+// stable so an unchanged posting keeps its link to tracked job applications.
+func (m *ResumeJobMatchModel) SaveKeywordMatches(ctx context.Context, userID int, hash string, started time.Time, matches []JobMatchCreate) error {
+	if m == nil || m.db == nil || userID <= 0 || strings.TrimSpace(hash) == "" {
+		return errors.New("invalid match target")
+	}
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO keyword_match_latest (user_id, resume_hash, updated_at) VALUES ($1, $2, $3)
+		ON CONFLICT (user_id) DO UPDATE SET resume_hash = EXCLUDED.resume_hash, updated_at = EXCLUDED.updated_at
+		WHERE keyword_match_latest.updated_at <= EXCLUDED.updated_at`, userID, hash, started)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	ids := make([]int64, 0, len(matches))
+	for _, match := range matches {
+		ids = append(ids, match.JobPostingID)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM resume_job_matches
+		WHERE user_id = $1 AND resume_hash = $2 AND job_posting_id <> ALL($3::bigint[])`,
+		userID, hash, pq.Array(ids)); err != nil {
+		return err
+	}
+	if len(matches) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO resume_job_matches
+			(user_id, resume_hash, job_posting_id, match_score, fit_reasons)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (user_id, resume_hash, job_posting_id) DO UPDATE SET
+			match_score = EXCLUDED.match_score, fit_reasons = EXCLUDED.fit_reasons, matched_at = CURRENT_TIMESTAMP`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, match := range matches {
+			if _, err := stmt.ExecContext(ctx, userID, hash, match.JobPostingID, match.MatchScore, pq.Array(match.FitReasons)); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // UpsertMatches replaces the stored matches for a user/resume combination.
@@ -127,7 +193,7 @@ func resumeJobMatchesQueryWithEmbedding(scopeFilter string, limitPlaceholder str
         WHERE %s
           AND m.job_posting_id NOT IN (
               SELECT job_posting_id FROM dismissed_job_matches WHERE user_id = $1)
-        ORDER BY match_score DESC, m.matched_at DESC
+        ORDER BY match_score DESC, m.matched_at DESC, m.job_posting_id DESC
         LIMIT %s
     `, scopeFilter, limitPlaceholder)
 }
@@ -146,7 +212,7 @@ func resumeJobMatchesQueryWithoutEmbedding(scopeFilter string, limitPlaceholder 
         WHERE %s
           AND m.job_posting_id NOT IN (
               SELECT job_posting_id FROM dismissed_job_matches WHERE user_id = $1)
-        ORDER BY match_score DESC, m.matched_at DESC
+        ORDER BY match_score DESC, m.matched_at DESC, m.job_posting_id DESC
         LIMIT %s
     `, scopeFilter, limitPlaceholder)
 }
@@ -163,6 +229,9 @@ func shouldRetryResumeMatchesWithoutEmbedding(err error) bool {
 }
 
 func (m *ResumeJobMatchModel) queryMatchRows(primaryQuery string, fallbackQuery string, args ...interface{}) (*sql.Rows, error) {
+	if config.KeywordJobMatchingEnabled() {
+		return m.db.Query(fallbackQuery, args...)
+	}
 	rows, err := m.db.Query(primaryQuery, args...)
 	if err != nil && fallbackQuery != "" && shouldRetryResumeMatchesWithoutEmbedding(err) {
 		return m.db.Query(fallbackQuery, args...)
@@ -193,8 +262,12 @@ func (m *ResumeJobMatchModel) ListByUserAndResume(userID int, resumeHash string,
 		fetchLimit = limit
 	}
 
-	query := resumeJobMatchesQueryWithEmbedding("m.user_id = $1 AND m.resume_hash = $2", "$3")
-	fallbackQuery := resumeJobMatchesQueryWithoutEmbedding("m.user_id = $1 AND m.resume_hash = $2", "$3")
+	scope := "m.user_id = $1 AND m.resume_hash = $2"
+	if config.KeywordJobMatchingEnabled() {
+		scope += " AND p.is_active AND p.closed_at IS NULL AND c.is_active"
+	}
+	query := resumeJobMatchesQueryWithEmbedding(scope, "$3")
+	fallbackQuery := resumeJobMatchesQueryWithoutEmbedding(scope, "$3")
 
 	rows, err := m.queryMatchRows(query, fallbackQuery, userID, resumeHash, fetchLimit)
 	if err != nil {
@@ -244,7 +317,7 @@ func (m *ResumeJobMatchModel) ListByUserAndResume(userID int, resumeHash string,
 			record.CompanyName = &name
 		}
 
-		if utils.JobLooksLikeInternRole(record.JobTitle, record.JobDescription) {
+		if MatchIsIntern(record.JobTitle, record.JobDescription) {
 			continue
 		}
 
@@ -265,7 +338,7 @@ func (m *ResumeJobMatchModel) ListByUserAndResume(userID int, resumeHash string,
 
 // ListMostRecentByUser fetches matches for the user most recently generated resume.
 func (m *ResumeJobMatchModel) ListMostRecentByUser(userID int, limit int) ([]*ResumeJobMatchRecord, string, error) {
-	const latestResumeQuery = `
+	latestResumeQuery := `
         SELECT resume_hash
         FROM resume_job_matches
         WHERE user_id = $1
@@ -274,6 +347,9 @@ func (m *ResumeJobMatchModel) ListMostRecentByUser(userID int, limit int) ([]*Re
         LIMIT 1
     `
 
+	if config.KeywordJobMatchingEnabled() {
+		latestResumeQuery = "SELECT resume_hash FROM keyword_match_latest WHERE user_id = $1"
+	}
 	var resumeHash string
 	err := m.db.QueryRow(latestResumeQuery, userID).Scan(&resumeHash)
 	if err != nil {
@@ -289,6 +365,10 @@ func (m *ResumeJobMatchModel) ListMostRecentByUser(userID int, limit int) ([]*Re
 
 // ListTopMatchesForUser returns the highest scoring matches across resumes.
 func (m *ResumeJobMatchModel) ListTopMatchesForUser(userID int, limit int) ([]*ResumeJobMatchRecord, error) {
+	if config.KeywordJobMatchingEnabled() {
+		matches, _, err := m.ListMostRecentByUser(userID, limit)
+		return matches, err
+	}
 	if limit <= 0 {
 		limit = 10
 	}
@@ -348,7 +428,7 @@ func (m *ResumeJobMatchModel) ListTopMatchesForUser(userID int, limit int) ([]*R
 			record.CompanyName = &name
 		}
 
-		if utils.JobLooksLikeInternRole(record.JobTitle, record.JobDescription) {
+		if MatchIsIntern(record.JobTitle, record.JobDescription) {
 			continue
 		}
 

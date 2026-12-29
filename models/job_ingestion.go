@@ -929,6 +929,53 @@ func (m *JobPostingModel) ListActive(companyID *int, limit int) ([]*JobPosting, 
 	return postings, rows.Err()
 }
 
+// ListKeywordCandidates first prioritizes titles, then recency. Skills and
+// title terms here are a coarse prefilter: the caller checks word boundaries
+// and requires actual evidence of a match before persisting anything.
+func (m *JobPostingModel) ListKeywordCandidates(ctx context.Context, userID int, terms []string, limit int) ([]*JobPosting, error) {
+	if userID <= 0 || len(terms) == 0 || limit <= 0 {
+		return nil, nil
+	}
+	patterns := make([]string, 0, len(terms))
+	escape := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
+	for _, term := range terms {
+		if t := strings.TrimSpace(term); t != "" {
+			patterns = append(patterns, "%"+escape.Replace(t)+"%")
+		}
+	}
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	const query = `
+		SELECT p.id, p.company_id, p.title, COALESCE(p.location, ''), COALESCE(p.remote_type, ''),
+		       COALESCE(p.department, ''), p.job_url, LEFT(COALESCE(p.description, ''), 16000),
+		       p.posted_at, p.first_seen_at, p.last_seen_at
+		FROM job_postings p
+		JOIN job_companies c ON c.id = p.company_id AND c.is_active
+		WHERE p.is_active AND p.closed_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM dismissed_job_matches d WHERE d.user_id = $1 AND d.job_posting_id = p.id)
+			AND (LOWER(p.title) LIKE ANY($2::text[]) OR LOWER(p.department) LIKE ANY($2::text[])
+				OR LOWER(LEFT(p.description, 16000)) LIKE ANY($2::text[]))
+		ORDER BY (LOWER(p.title) LIKE ANY($2::text[])) DESC, COALESCE(p.posted_at, p.first_seen_at) DESC, p.id DESC
+		LIMIT $3`
+	rows, err := m.db.QueryContext(ctx, query, userID, pq.Array(patterns), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var jobs []*JobPosting
+	for rows.Next() {
+		job := &JobPosting{IsActive: true}
+		if err := rows.Scan(&job.ID, &job.CompanyID, &job.Title, &job.Location, &job.RemoteType,
+			&job.Department, &job.JobURL, &job.Description, &job.PostedAt, &job.FirstSeenAt, &job.LastSeenAt); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return jobs, rows.Err()
+}
+
 // ListActiveByRelevance returns active job postings filtered by skills and position keywords.
 // This performs a broad SQL-level filter (OR-based) to get a larger pool of relevant jobs
 // before detailed scoring is applied. Returns up to `limit` jobs.

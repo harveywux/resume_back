@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh public job boards every six hours
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:00:00 UTC
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
