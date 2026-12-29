@@ -1,5 +1,8 @@
 package services
 
+// FreeAccessSummary is shared by the chat prompt, keyword fallback and knowledge base.
+const FreeAccessSummary = "HiHired is free. All available features, templates and PDF exports are included. There is no paid upgrade, resume quota or ad requirement. Sign-in and request rate limits still apply."
+
 type seedEntry struct {
 	Title    string
 	Category string
@@ -8,7 +11,7 @@ type seedEntry struct {
 
 var knowledgeSeedData = []seedEntry{
 	// ── Product (15) ──────────────────────────────────────
-	{"HiHired Pricing Plans", "product", "HiHired offers three plans. Free: 1 resume per week, basic templates, PDF export. Premium ($7.99/month, first month $1.99): 30 resumes/month, all templates, AI optimization, cover letters. Ultimate ($29.99/month): 200 resumes/month, priority support, advanced AI features, unlimited cover letters."},
+	{"HiHired Pricing Plans", "product", FreeAccessSummary},
 	{"HiHired Platform Overview", "product", "HiHired is an AI-powered career platform that helps job seekers build professional resumes, match with relevant jobs, and prepare for interviews. Features include an AI resume builder, job matching with 35,000+ active postings, an AI career coach chatbot, application tracking, and one-click resume tailoring."},
 	{"How to Use the Resume Builder", "product", "Step-by-step: 1) Import your existing resume or start fresh. 2) Fill in contact info, experience, education, skills, and projects. 3) Paste a job description to tailor your resume. 4) Click optimize to let AI improve your content. 5) Choose a template. 6) Preview and export as PDF."},
 	{"ATS Optimization Feature", "product", "HiHired's AI analyzes your resume against the job description to identify missing keywords, optimize bullet points for ATS (Applicant Tracking Systems), and suggest improvements. It rewrites experience bullets with action verbs and quantified achievements that match the target role."},
@@ -17,7 +20,7 @@ var knowledgeSeedData = []seedEntry{
 	{"One-Click AI Resume", "product", "The One-Click AI Resume feature takes a specific job match and automatically tailors your entire resume — experience bullets, projects, and summary — to match that job's requirements. It highlights your most relevant skills and rewrites content with the right keywords."},
 	{"Application Tracking", "product", "Track your job applications with a Kanban-style dashboard. Drag and drop between stages: Applied, Screening, Interviewing, Offered, Accepted, Rejected, Withdrawn. Add notes, set reminders, and see your application pipeline at a glance."},
 	{"AI Career Coach Chatbot", "product", "The AI chatbot can help with resume optimization, cover letter generation, interview preparation, salary negotiation advice, LinkedIn tips, and career guidance. It knows your resume data and can give personalized advice based on your background."},
-	{"Account and Membership", "product", "Create a free account to save your resume data across sessions. Upgrade to Premium or Ultimate for more features. Manage your subscription from the Account page. Cancel anytime — your data is preserved."},
+	{"Account and Membership", "product", FreeAccessSummary},
 	{"Support and Contact", "product", "For help, use the chat widget or email hihired_support@tactechs.net. The team is Seattle-based and typically responds within 24 hours."},
 	{"Data Privacy", "product", "HiHired stores your resume data securely. Your data is never shared with third parties or used to train AI models. You can delete your account and all associated data at any time."},
 	{"Mobile Support", "product", "HiHired works on all devices — desktop, tablet, and mobile. Your resume progress is automatically saved and synced across devices."},

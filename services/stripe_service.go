@@ -1,3 +1,5 @@
+//go:build legacy_billing
+
 package services
 
 import (

@@ -15,7 +15,9 @@ func TestLocalOfflineFeatureBoundaries(t *testing.T) {
 		blocked bool
 	}{
 		{"/api/auth/register", false}, {"/api/user/save", false}, {"/api/resume/history/upload", false},
-		{"/api/auth/google", true}, {"/api/subscription/checkout", true}, {"/api/admin/jobs/companies/1/sync", true}, {"/api/internal/job-match-notifier/run", true},
+		{"/api/auth/google", true}, {"/api/admin/jobs/companies/1/sync", true}, {"/api/internal/job-match-notifier/run", true},
+		// Retired billing routes have local 410 handlers even when integrations are disabled.
+		{"/api/subscription/checkout", false}, {"/api/stripe/webhook", false}, {"/api/resume/generate-pdf", false},
 	} {
 		r := gin.New()
 		r.Use(LocalOfflineFeatures())

@@ -38,19 +38,19 @@ func NewUserModel(db *sql.DB) *UserModel {
 	return &UserModel{DB: db}
 }
 
-func (m *UserModel) Create(email, name, password string, marketingOptIn bool, planPreference string) (*User, error) {
-	return m.createInternal(email, name, password, "email", "", "", marketingOptIn, "email_signup", planPreference)
+func (m *UserModel) Create(email, name, password string, marketingOptIn bool) (*User, error) {
+	return m.createInternal(email, name, password, "email", "", "", marketingOptIn, "email_signup")
 }
 
-func (m *UserModel) CreateWithProvider(email, name, password, authProvider, googleID, profilePicture string, marketingOptIn bool, planPreference string) (*User, error) {
+func (m *UserModel) CreateWithProvider(email, name, password, authProvider, googleID, profilePicture string, marketingOptIn bool) (*User, error) {
 	source := authProvider
 	if source == "" {
 		source = "external_signup"
 	}
-	return m.createInternal(email, name, password, authProvider, googleID, profilePicture, marketingOptIn, source, planPreference)
+	return m.createInternal(email, name, password, authProvider, googleID, profilePicture, marketingOptIn, source)
 }
 
-func (m *UserModel) createInternal(email, name, password, authProvider, googleID, profilePicture string, marketingOptIn bool, marketingSource string, planPreference string) (*User, error) {
+func (m *UserModel) createInternal(email, name, password, authProvider, googleID, profilePicture string, marketingOptIn bool, marketingSource string) (*User, error) {
 	now := time.Now()
 	var optedAt sql.NullTime
 	if marketingOptIn {
@@ -62,18 +62,15 @@ func (m *UserModel) createInternal(email, name, password, authProvider, googleID
 		marketingSource = "unspecified"
 	}
 
-	planPreference = strings.ToLower(strings.TrimSpace(planPreference))
-	if planPreference == "" {
-		planPreference = "free"
-	}
-
+	// Override the legacy plan_id default. Free accounts do not need a plan
+	// record, and existing account and billing history are left untouched.
 	query := `
 		INSERT INTO users (
 			email, name, password, auth_provider, google_id, profile_picture,
-			marketing_opt_in, marketing_opted_at, marketing_opt_in_source, signup_plan_preference,
+			marketing_opt_in, marketing_opted_at, marketing_opt_in_source, subscription_plan_id,
 			created_at, updated_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, ''), $11, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $10)
 		RETURNING id
 	`
 
@@ -88,7 +85,6 @@ func (m *UserModel) createInternal(email, name, password, authProvider, googleID
 		marketingOptIn,
 		optedAt,
 		marketingSource,
-		planPreference,
 		now,
 	).Scan(&userID)
 	if err != nil {

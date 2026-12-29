@@ -141,8 +141,6 @@ func main() {
 		log.Fatal("Error initializing S3 service:", err)
 	}
 	resumeService := services.NewResumeService(resumeHistoryModel, s3Service)
-	stripeService := services.NewStripeService(db)
-	adService := services.NewAdService(db)
 	emailService := services.NewEmailService(logger)
 	jobsService := services.NewJobIngestionService(db, logger, embeddingSvc, ctx, services.ClassifyThrottleConfig{
 		PerJobDelayMS: appConfig.ClassifyPerJobDelayMS,
@@ -259,25 +257,16 @@ func main() {
 		handlers.SetImpactKeywordsAgent(impactKeywordsAgent)
 	}
 
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("STRIPE_SYNC_PRODUCTS_ON_STARTUP")), "true") {
-		if err := stripeService.CreateOrUpdateStripeProducts(); err != nil {
-			log.Printf("Warning: Could not initialize Stripe products: %v", err)
-		}
-	} else {
-		log.Println("Stripe product startup sync disabled; set STRIPE_SYNC_PRODUCTS_ON_STARTUP=true to run it explicitly")
-	}
-
 	// Initialize controllers
 	authController := controllers.NewAuthController(userModel, jwtService)
 	resumeController := controllers.NewResumeController(resumeHistoryModel, resumeService, s3Service)
 	userController := controllers.NewUserController(userModel, resumeModel)
 	projectController := controllers.NewProjectController(projectModel)
-	subscriptionController := controllers.NewSubscriptionController(db, stripeService)
+	freeAccess := controllers.NewFreeAccessController()
 	adminController := controllers.NewAdminController(db)
 	geoController := controllers.NewGeoController(geoService)
 	dataAnalysisController := controllers.NewDataAnalysisController(jobPostingModel)
 	experimentController := controllers.NewExperimentController(experimentService)
-	adsController := controllers.NewAdsController(db, adService, stripeService)
 
 	autofillController := controllers.NewAutofillController(userModel, resumeModel)
 
@@ -593,25 +582,30 @@ func main() {
 		protected.PUT("/job/applications/:id/reminders", jobAppController.UpdateReminders)
 		protected.PUT("/job/applications/:id/notes", jobAppController.UpdateNotes)
 
-		// Subscription routes
-		protected.GET("/subscription/current", subscriptionController.GetCurrentSubscription)
-		protected.GET("/subscription/usage", subscriptionController.GetUsageStats)
-		protected.POST("/subscription/checkout", subscriptionController.CreateCheckoutSession)
-		protected.POST("/subscription/cancel", subscriptionController.CancelSubscription)
-		protected.POST("/subscription/change-plan", subscriptionController.ChangePlan)
-		protected.POST("/subscription/portal", subscriptionController.CreateCustomerPortal)
-		protected.GET("/subscription/check-limit", subscriptionController.CheckResumeLimit)
-		protected.POST("/subscription/confirm", subscriptionController.ConfirmSuccess)
+		// All signed-in users have the same access. No subscription or ad credits required.
+		protected.POST("/resume/generate", handlers.GenerateResume)
+		protected.POST("/resume/generate-pdf", handlers.GeneratePDFResume)
+		protected.POST("/resume/generate-pdf-file", handlers.GeneratePDFResumeHandler(db, resumeHistoryModel, userModel, resumeModel))
+		protected.POST("/resume/save-html", handlers.SaveHTMLHandler(resumeModel))
+		protected.POST("/resume/tailor", handlers.TailorResume(resumeModel, resumeHistoryModel, projectModel))
 
-		// Ads rewards routes
-		protected.GET("/ads/status", adsController.GetAdStatus)
-		protected.POST("/ads/watch-complete", adsController.AdWatchComplete)
+		// Older clients may still ask for quota information. Never start a payment.
+		protected.GET("/subscription/current", freeAccess.GetCurrentSubscription)
+		protected.GET("/subscription/usage", freeAccess.GetUsageStats)
+		protected.GET("/subscription/check-limit", freeAccess.CheckResumeLimit)
+		protected.GET("/ads/status", freeAccess.GetAdStatus)
+		for _, path := range []string{
+			"/subscription/checkout", "/subscription/cancel", "/subscription/change-plan",
+			"/subscription/portal", "/subscription/confirm", "/ads/watch-complete",
+		} {
+			protected.POST(path, freeAccess.BillingDisabled)
+		}
 
 		admin := protected.Group("/admin")
 		admin.Use(middleware.RequireAdmin())
 		{
 			admin.GET("/memberships/users", adminController.ListUsers)
-			admin.PUT("/memberships/users/:id", adminController.UpdateUserMembership)
+			admin.PUT("/memberships/users/:id", freeAccess.BillingDisabled)
 			admin.GET("/users/emails", adminController.ExportUserEmails)
 			admin.POST("/job-match-notifier/run", func(c *gin.Context) {
 				var req struct {
@@ -780,27 +774,14 @@ func main() {
 		protectedAI.POST("/impact-keywords/extract", handlers.ExtractImpactKeywords)
 	}
 
-	// Public subscription routes
-	api.GET("/plans", subscriptionController.GetPlans)
-	api.POST("/webhook/stripe", subscriptionController.HandleStripeWebhook)
-	api.POST("/stripe/webhook", subscriptionController.HandleStripeWebhook)
+	api.GET("/plans", freeAccess.GetPlans)
+	api.POST("/webhook/stripe", freeAccess.BillingDisabled)
+	api.POST("/stripe/webhook", freeAccess.BillingDisabled)
 
 	// Autofill session routes
 	api.GET("/autofill/session/:id", autofillController.GetSession)
 	api.OPTIONS("/autofill/session/:id", autofillController.GetSessionOptions)
 	protected.POST("/autofill/session", autofillController.CreateSession)
-
-	// Apply subscription limit middleware to resume generation endpoints
-	resumeGenRoutes := r.Group("/api")
-	resumeGenRoutes.Use(handlers.AuthMiddleware()) // Auth is required to track usage
-	resumeGenRoutes.Use(middleware.CheckResumeLimitMiddleware(db))
-	{
-		resumeGenRoutes.POST("/resume/generate", handlers.GenerateResume)
-		resumeGenRoutes.POST("/resume/generate-pdf", handlers.GeneratePDFResume)
-		resumeGenRoutes.POST("/resume/generate-pdf-file", handlers.GeneratePDFResumeHandler(db, resumeHistoryModel, userModel, resumeModel))
-		resumeGenRoutes.POST("/resume/save-html", handlers.SaveHTMLHandler(resumeModel))
-		resumeGenRoutes.POST("/resume/tailor", handlers.TailorResume(resumeModel, resumeHistoryModel, projectModel))
-	}
 
 	listenAddress := strings.TrimSpace(os.Getenv("HTTP_BIND_ADDR"))
 	if listenAddress == "" {

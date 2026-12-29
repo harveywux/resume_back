@@ -824,7 +824,7 @@ var chatTestCases = []struct {
 	{"is it ok to apply to multiple positions at same company", "nuanced advice"},
 	{"how long should my resume be", "page length guidance based on experience level"},
 	// Product-specific
-	{"tell me about HiHired pricing", "mentions Free, Premium, Ultimate plans"},
+	{"tell me about HiHired pricing", "explains free access without paid upgrades or resume quotas"},
 	{"how do I export my resume as PDF", "step-by-step builder instructions"},
 	// Off-topic (should refuse)
 	{"what's the weather today", "politely refuses off-topic, redirects to career"},

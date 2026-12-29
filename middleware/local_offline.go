@@ -47,8 +47,6 @@ func LocalOfflineFeatures() gin.HandlerFunc {
 		}
 		for _, exact := range []string{
 			"/api/auth/google", "/api/contact", "/api/resume/copilot", "/api/resume/tailor", "/api/jobs/explain-fit",
-			"/api/subscription/checkout", "/api/subscription/cancel", "/api/subscription/change-plan", "/api/subscription/portal", "/api/subscription/confirm",
-			"/api/webhook/stripe", "/api/stripe/webhook",
 		} {
 			if path == exact {
 				blocked = true

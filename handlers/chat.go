@@ -79,39 +79,19 @@ type knowledgeEntry struct {
 
 var assistantKnowledge = []knowledgeEntry{
 	{
-		Title:    "Plan overview",
-		Summary:  "HiHired has three plans: Free ($0, 1 resume per week), Premium ($7.99/month, first month $1.99, up to 30 resumes with AI-generated cover letters), and Ultimate ($29.99/month, first month $6.99, up to 300 resumes with 24 hours online support).",
-		Keywords: []string{"plans", "pricing", "free plan", "premium plan", "ultimate plan", "price", "cost"},
+		Title:    "Free access",
+		Summary:  services.FreeAccessSummary,
+		Keywords: []string{"plans", "plan", "pricing", "free", "premium", "ultimate", "membership", "price", "cost", "upgrade", "subscription", "checkout", "limit", "credits", "billing"},
 	},
 	{
 		Title:    "Platform overview",
-		Summary:  "HiHired is a free AI-powered resume builder that helps job seekers craft ATS-friendly resumes, customize content for job descriptions, and download polished PDFs without mandatory signup.",
+		Summary:  "HiHired helps job seekers create resumes, customize content for job descriptions, and download PDFs. Sign in to use account features.",
 		Keywords: []string{"hihired", "resume", "builder", "ai", "overview", "features", "free"},
 	},
 	{
-		Title:    "Free plan",
-		Summary:  "The Free Plan costs $0, includes 1 AI-generated resume per week, provides basic templates, PDF export, and email support—ideal for getting started quickly.",
-		Keywords: []string{"free", "plan", "pricing", "cost", "starter", "basic"},
-	},
-	{
-		Title:    "Premium plan",
-		Summary:  "Premium Plan is $7.99/month (first month $1.99) and unlocks up to 30 resumes per month with AI-generated cover letters.",
-		Keywords: []string{"premium", "upgrade", "monthly", "plan", "membership"},
-	},
-	{
-		Title:    "Ultimate plan",
-		Summary:  "Ultimate Plan is $29.99/month, allows up to 200 resumes monthly, and is tailored for power users or agencies that handle many applications.",
-		Keywords: []string{"ultimate", "agency", "200", "bulk", "enterprise"},
-	},
-	{
 		Title:    "Support",
-		Summary:  "For billing questions, upgrades, or technical help, email hihired_support@tactechs.net or use the in-app Help bubble—responses typically arrive within one business day.",
+		Summary:  "For technical help, email hihired_support@tactechs.net or use the in-app Help bubble.",
 		Keywords: []string{"support", "contact", "help", "email", "issue"},
-	},
-	{
-		Title:    "Membership upgrade steps",
-		Summary:  "To upgrade: log in, open Pricing, choose Pro or Ultimate, and complete checkout. Accounts update instantly and resume limits reset according to the plan period.",
-		Keywords: []string{"upgrade", "change", "membership", "checkout", "limit"},
 	},
 	{
 		Title:    "Key AI features",
@@ -125,7 +105,7 @@ var assistantKnowledge = []knowledgeEntry{
 	},
 	{
 		Title:    "FAQ highlights",
-		Summary:  "You can build resumes without creating an account; saved data stays tied to your login; upgrades apply instantly after checkout; reach hihired_support@tactechs.net for any additional questions.",
+		Summary:  "Sign in to save resumes to your account. For help, email hihired_support@tactechs.net.",
 		Keywords: []string{"faq", "question", "signup", "account", "data", "privacy"},
 	},
 }
@@ -683,7 +663,7 @@ func ChatAssistant(c *gin.Context) {
 Exception: when a resume analysis tool result is present, return a structured resume review with the requested headings and enough detail to be useful, up to 450 words.
 You can help with anything related to job searching and career development: resumes, cover letters, interviews, salary negotiation, networking, LinkedIn profiles, career pivots, job boards, follow-up emails, references, and workplace advice.
 You can also answer questions about HiHired specifically: AI resume builder, templates, PDF export, memberships, and workflow steps.
-When pricing is mentioned, explicitly list the Free, Premium, and Ultimate plans with their benefits.
+For pricing and feature access, use this current policy even if older material conflicts. ` + services.FreeAccessSummary + `
 When asked how to use the builder, provide step-by-step instructions.
 When the user asks about their resume data (like "what is my name", "what did I enter", "what are my skills"), refer to the user's current resume data provided below and answer accurately.
 If the question is completely unrelated to job searching or careers (e.g., cooking, sports, politics, entertainment), briefly say you are focused on job search and career topics, and suggest contacting us via the Help bubble or at hihired_support@tactechs.net for other help.

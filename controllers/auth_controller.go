@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -31,7 +30,6 @@ type RegisterRequest struct {
 	Password       string `json:"password" binding:"required,min=6"`
 	Name           string `json:"name" binding:"required"`
 	MarketingOptIn bool   `json:"marketing_opt_in"`
-	PlanPreference string `json:"plan_preference"`
 }
 
 type LoginRequest struct {
@@ -76,19 +74,9 @@ func (c *AuthController) Register(ctx *gin.Context) {
 		return
 	}
 
-	planPreference := strings.TrimSpace(strings.ToLower(req.PlanPreference))
-	switch planPreference {
-	case "", "free", "premium", "ultimate":
-	default:
-		ctx.JSON(http.StatusBadRequest, AuthResponse{
-			Success: false,
-			Message: "Invalid plan_preference value",
-		})
-		return
-	}
-
-	// Create user
-	user, err := c.userModel.Create(req.Email, req.Name, string(hashedPassword), req.MarketingOptIn, planPreference)
+	// Legacy clients may send a plan preference. Registration never enrolls
+	// the new account in a subscription.
+	user, err := c.userModel.Create(req.Email, req.Name, string(hashedPassword), req.MarketingOptIn)
 	if err != nil {
 		ctx.JSON(http.StatusInternalServerError, AuthResponse{
 			Success: false,
@@ -213,7 +201,7 @@ func (c *AuthController) GoogleLogin(ctx *gin.Context) {
 		}
 
 		// Create user with Google OAuth provider
-		user, err = c.userModel.CreateWithProvider(req.Email, userName, "google_oauth_user", "google", req.GoogleID, req.Picture, false, "")
+		user, err = c.userModel.CreateWithProvider(req.Email, userName, "google_oauth_user", "google", req.GoogleID, req.Picture, false)
 		if err != nil {
 			// Log the actual error for debugging
 			fmt.Printf("Error creating Google user: %v\n", err)

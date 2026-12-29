@@ -66,7 +66,22 @@ func (s *KnowledgeService) Search(ctx context.Context, query string, limit int) 
 	if err != nil {
 		return nil, fmt.Errorf("query embedding failed: %w", err)
 	}
-	return s.model.SearchByVector(emb, limit, 0.5)
+	results, err := s.model.SearchByVector(emb, limit, 0.5)
+	if err != nil {
+		return nil, err
+	}
+	applyCurrentPricing(results)
+	return results, nil
+}
+
+// SeedIfEmpty leaves existing deployments' knowledge untouched. Override the
+// two old pricing articles on retrieval so chat never advertises retired plans.
+func applyCurrentPricing(entries []models.KnowledgeEntry) {
+	for i, entry := range entries {
+		if entry.Category == "product" && (entry.Title == "HiHired Pricing Plans" || entry.Title == "Account and Membership") {
+			entries[i].Content = FreeAccessSummary
+		}
+	}
 }
 
 func (s *KnowledgeService) BackfillEmbeddings(ctx context.Context) (int, error) {
