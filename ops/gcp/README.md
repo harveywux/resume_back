@@ -6,6 +6,8 @@ The backend archive contains only the Linux amd64 executable and its two Python 
 
 ## Operator notes
 
+If GitHub misses a push, `check-deployment.yml` checks the tip of main every 20 minutes and dispatches the normal workflow only if that commit has no run. Scheduling is best effort. A failed, cancelled or explicitly skipped commit is not retried automatically.
+
 - Keep the PostgreSQL database, private resumes, environment files, Python environment and browser runtime outside release directories. Plan schema changes and new system dependencies separately, before deploying incompatible code. Never reinitialize production on push.
 - The Workload Identity provider accepts only the two repository IDs, named production workflows, production environment and main ref. Each repository impersonates its own non-admin OS Login account. IAP restricts the connection to SSH on the VM. The VM pins each account to its own command via `ForceCommand` and an exact sudoers rule. Do not add project-wide SSH metadata permissions.
 - After replacing a VM, verify its SSH host key from the cloud console before changing the pinned public host key. Keep IAM conditions, the public IP, TLS configuration and both workflows in sync. Changing workflow paths requires updating the provider condition.
